@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Film, Tv, Star, Clock, Folder } from 'lucide-react';
 
 function formatFileDateTime(iso) {
@@ -23,6 +23,9 @@ export default function MediaListRow({
   onFilterActor,
 }) {
   const [imgError, setImgError] = useState(false);
+  useEffect(() => {
+    setImgError(false);
+  }, [item.posterUrl]);
   const isTv = item.type === 'tvshow';
   const hasPoster = Boolean(item.posterUrl) && !imgError;
 

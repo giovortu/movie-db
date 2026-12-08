@@ -105,14 +105,15 @@ let scanState = {
 };
 
 function enrichImageUrls(item) {
+  const ver = item.imageVersion ? `&v=${encodeURIComponent(item.imageVersion)}` : '';
   const posterUrl = item.posterPath
-    ? `/api/image?path=${encodeURIComponent(item.posterPath)}`
+    ? `/api/image?path=${encodeURIComponent(item.posterPath)}${ver}`
     : item.remotePoster || '';
   const fanartUrl = item.fanartPath
-    ? `/api/image?path=${encodeURIComponent(item.fanartPath)}`
+    ? `/api/image?path=${encodeURIComponent(item.fanartPath)}${ver}`
     : item.remoteFanart || '';
   const logoUrl = item.logoPath
-    ? `/api/image?path=${encodeURIComponent(item.logoPath)}`
+    ? `/api/image?path=${encodeURIComponent(item.logoPath)}${ver}`
     : '';
   return {
     ...item,
@@ -1115,6 +1116,7 @@ async function upsertGeneratedMediaIntoLibrary({
       logoPath: '',
       remotePoster: movieMeta.posterUrl || movieMeta.posters?.[0] || '',
       remoteFanart: movieMeta.backdropUrl || movieMeta.backdrops?.[0] || '',
+      imageVersion: Date.now(),
       folderPath: dirPath,
       nfoPath: writeResult.nfoPath,
       hasArchosNfo: true,
@@ -1243,6 +1245,7 @@ async function upsertGeneratedMediaIntoLibrary({
         logoPath: '',
         remotePoster: showMeta?.posters?.[0] || '',
         remoteFanart: showMeta?.backdrops?.[0] || '',
+        imageVersion: Date.now(),
         folderPath: seriesRoot,
         folderPaths: [seriesRoot],
         nfoPath: writeResult.showNfoPath || writeResult.nfoPath,
@@ -1265,11 +1268,13 @@ async function upsertGeneratedMediaIntoLibrary({
       if (!isRootDir && !existingFolders.has(seriesRootLower)) {
         show.folderPaths.push(seriesRoot);
       }
-      if (!show.posterPath && writeResult.posterPath && fsSync.existsSync(writeResult.posterPath)) {
+      if (writeResult.posterPath && fsSync.existsSync(writeResult.posterPath)) {
         show.posterPath = writeResult.posterPath;
+        show.imageVersion = Date.now();
       }
-      if (!show.fanartPath && writeResult.fanartPath && fsSync.existsSync(writeResult.fanartPath)) {
+      if (writeResult.fanartPath && fsSync.existsSync(writeResult.fanartPath)) {
         show.fanartPath = writeResult.fanartPath;
+        show.imageVersion = Date.now();
       }
       if (
         writeResult.showNfoPath &&
@@ -1637,6 +1642,7 @@ app.post('/api/media/:id/reidentify', async (req, res) => {
           logoPath: '',
           remotePoster: movieMeta.posterUrl || movieMeta.posters?.[0] || '',
           remoteFanart: movieMeta.backdropUrl || movieMeta.backdrops?.[0] || '',
+          imageVersion: Date.now(),
           folderPath: nfoDir,
           nfoPath: writeResult.nfoPath,
           hasArchosNfo: true,
@@ -1781,6 +1787,7 @@ app.post('/api/media/:id/reidentify', async (req, res) => {
         fanartPath: showRes.fanartPath || '',
         remotePoster: showMeta.posters?.[0] || item.remotePoster || '',
         remoteFanart: showMeta.backdrops?.[0] || item.remoteFanart || '',
+        imageVersion: Date.now(),
         folderPath: targetShowDir,
         folderPaths: [targetShowDir],
         nfoPath: showRes.showNfoPath || item.nfoPath || '',
@@ -1806,6 +1813,7 @@ app.post('/api/media/:id/reidentify', async (req, res) => {
 
     // Pre-scrive il file *-tvshow.archos.nfo nella cartella radice della serie prima del loop parallelo
     const preWrittenReidentifyDirs = new Set();
+    let lastShowRes = null;
     for (const ve of videoEntries) {
       if (!isSafeNasPath(ve.videoPath)) continue;
       const targetShowDir = resolveTargetShowDir(path.dirname(ve.videoPath), {
@@ -1814,7 +1822,7 @@ app.post('/api/media/:id/reidentify', async (req, res) => {
       const dirKey = path.resolve(targetShowDir).toLowerCase();
       if (!preWrittenReidentifyDirs.has(dirKey)) {
         preWrittenReidentifyDirs.add(dirKey);
-        await writeNovaTvShowFilesToDir({
+        lastShowRes = await writeNovaTvShowFilesToDir({
           targetDir: targetShowDir,
           showMeta,
           season: ve.season,
@@ -1852,6 +1860,13 @@ app.post('/api/media/:id/reidentify', async (req, res) => {
           });
         })
       );
+    }
+
+    if (updatedShow) {
+      if (lastShowRes?.posterPath) updatedShow.posterPath = lastShowRes.posterPath;
+      if (lastShowRes?.fanartPath) updatedShow.fanartPath = lastShowRes.fanartPath;
+      if (lastShowRes?.showNfoPath) updatedShow.nfoPath = lastShowRes.showNfoPath;
+      updatedShow.imageVersion = Date.now();
     }
 
     updateLibraryStats();

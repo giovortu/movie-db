@@ -356,12 +356,14 @@ export default function MediaDetailModal({
         <div className="relative h-40 sm:h-64 md:h-80 w-full bg-slate-950 overflow-hidden sm:-mt-11">
           {detail.fanartUrl ? (
             <img
+              key={detail.fanartUrl}
               src={detail.fanartUrl}
               alt={detail.title}
               className="w-full h-full object-cover opacity-55"
             />
           ) : detail.posterUrl ? (
             <img
+              key={detail.posterUrl}
               src={detail.posterUrl}
               alt={detail.title}
               className="w-full h-full object-cover opacity-25 blur-xl scale-110"
@@ -399,6 +401,7 @@ export default function MediaDetailModal({
               <div className="aspect-[2/3] rounded-xl overflow-hidden bg-slate-950 border-2 border-slate-800 shadow-2xl">
                 {detail.posterUrl ? (
                   <img
+                    key={detail.posterUrl}
                     src={detail.posterUrl}
                     alt={detail.title}
                     className="w-full h-full object-cover"
