@@ -948,6 +948,17 @@ export default function MediaDetailModal({
                   </a>
                 </>
               )}
+              {isTv && (episodes.some((e) => e.videoPath) || videoFiles.length > 0) && (
+                <a
+                  href={`/api/stream/series/${encodeURIComponent(detail.id)}/playlist.m3u`}
+                  download
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold transition-colors shadow"
+                  title="Scarica playlist .m3u con tutti gli episodi della serie per VLC"
+                >
+                  <Play className="w-3.5 h-3.5 fill-slate-950" />
+                  Riproduci Serie in VLC (.m3u)
+                </a>
+              )}
               {detail.imdbId && (
                 <a
                   href={`https://www.imdb.com/title/${detail.imdbId}`}
@@ -1361,24 +1372,39 @@ export default function MediaDetailModal({
                   Episodi e Posizione File ({episodes.length})
                 </h3>
 
-                {seasons.length > 0 && (
-                  <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
-                    {seasons.map((s) => (
-                      <button
-                        key={s}
-                        type="button"
-                        onClick={() => setSelectedSeason(s)}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold shrink-0 transition-colors cursor-pointer ${
-                          selectedSeason === s
-                            ? 'bg-indigo-600 text-white shadow'
-                            : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-                        }`}
-                      >
-                        Stagione {s}
-                      </button>
-                    ))}
-                  </div>
-                )}
+                <div className="flex flex-wrap items-center gap-2">
+                  {selectedSeason !== null && seasonEpisodes.some((e) => e.videoPath) && (
+                    <a
+                      href={`/api/stream/series/${encodeURIComponent(
+                        detail.id
+                      )}/playlist.m3u?season=${encodeURIComponent(selectedSeason)}`}
+                      download
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/30 text-xs font-semibold shrink-0 transition-colors"
+                      title={`Scarica playlist .m3u della Stagione ${selectedSeason} per VLC`}
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      Stagione {selectedSeason} in VLC (.m3u)
+                    </a>
+                  )}
+                  {seasons.length > 0 && (
+                    <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
+                      {seasons.map((s) => (
+                        <button
+                          key={s}
+                          type="button"
+                          onClick={() => setSelectedSeason(s)}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-semibold shrink-0 transition-colors cursor-pointer ${
+                            selectedSeason === s
+                              ? 'bg-indigo-600 text-white shadow'
+                              : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                          }`}
+                        >
+                          Stagione {s}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
 
               {loading ? (

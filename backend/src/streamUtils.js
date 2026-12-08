@@ -207,9 +207,22 @@ export async function findSubtitleFilesForVideo(videoPath) {
 }
 
 /**
+ * Builds a multi-entry M3U playlist string for external players like VLC / Kodi / IINA.
+ */
+export function buildMultiM3uPlaylist(entries = []) {
+  const lines = ['#EXTM3U'];
+  for (const entry of entries) {
+    if (!entry?.streamUrl) continue;
+    const safeTitle = String(entry.title || 'Stream').replace(/[\r\n]+/g, ' ').trim();
+    lines.push(`#EXTINF:-1,${safeTitle}`);
+    lines.push(entry.streamUrl);
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+/**
  * Builds an M3U playlist string for external players like VLC / Kodi / IINA.
  */
 export function buildM3uPlaylist({ title = 'Stream', streamUrl }) {
-  const safeTitle = String(title || 'Stream').replace(/[\r\n]+/g, ' ').trim();
-  return `#EXTM3U\n#EXTINF:-1,${safeTitle}\n${streamUrl}\n`;
+  return buildMultiM3uPlaylist([{ title, streamUrl }]);
 }

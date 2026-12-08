@@ -32,6 +32,7 @@ import {
   srtToWebVtt,
   findSubtitleFilesForVideo,
   buildM3uPlaylist,
+  buildMultiM3uPlaylist,
 } from './streamUtils.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -2095,6 +2096,96 @@ app.get('/api/stream/playlist.m3u', (req, res) => {
     streamUrl,
   });
 
+  res.setHeader('Content-Type', 'audio/x-mpegurl; charset=utf-8');
+  res.setHeader(
+    'Content-Disposition',
+    `attachment; filename*=UTF-8''${encodeURIComponent(safeDownloadName + '.m3u')}`
+  );
+  return res.send(m3u);
+});
+
+// Genera una playlist .m3u completa per tutta la Serie TV (o per una singola stagione) per VLC
+app.get('/api/stream/series/:id/playlist.m3u', async (req, res) => {
+  const show = library.items.find((x) => x.id === req.params.id && x.type === 'tvshow');
+  if (!show) {
+    return res.status(404).send('Serie TV non trovata');
+  }
+
+  const rawSeason = req.query.season !== undefined ? String(req.query.season).trim() : '';
+  const seasonFilter = rawSeason !== '' ? parseInt(rawSeason, 10) : null;
+  if (rawSeason !== '' && !Number.isFinite(seasonFilter)) {
+    return res.status(400).send('Parametro season non valido');
+  }
+
+  const proto = String(req.get('x-forwarded-proto') || req.protocol || 'http').split(',')[0].trim();
+  const host = String(req.get('x-forwarded-host') || req.get('host') || `localhost:${PORT}`)
+    .split(',')[0]
+    .trim();
+
+  const entries = [];
+  const seenPaths = new Set();
+
+  const sortedEpisodes = [...(show.episodes || [])].sort((a, b) => {
+    if ((a.season ?? 0) !== (b.season ?? 0)) return (a.season ?? 0) - (b.season ?? 0);
+    return (a.episode ?? 0) - (b.episode ?? 0);
+  });
+
+  for (const ep of sortedEpisodes) {
+    if (seasonFilter !== null && (ep.season ?? 1) !== seasonFilter) continue;
+    if (!ep.videoPath) continue;
+    const runtimePath = toRuntimeNasPath(ep.videoPath);
+    if (!isSafeNasPath(runtimePath)) continue;
+    const ext = path.extname(runtimePath).toLowerCase();
+    if (!VIDEO_EXTENSIONS.has(ext)) continue;
+
+    const key = path.resolve(runtimePath).toLowerCase();
+    if (seenPaths.has(key)) continue;
+    seenPaths.add(key);
+
+    const sStr = String(ep.season ?? 1).padStart(2, '0');
+    const eStr = String(ep.episode ?? 1).padStart(2, '0');
+    const epTitle = ep.title ? ` - ${ep.title}` : '';
+    entries.push({
+      title: `${show.title} - S${sStr}E${eStr}${epTitle}`,
+      streamUrl: `${proto}://${host}/api/stream?path=${encodeURIComponent(ep.videoPath)}`,
+    });
+  }
+
+  // Fallback per serie i cui episodi sul NAS non hanno ancora un file .nfo indicizzato
+  if (entries.length === 0 && seasonFilter === null) {
+    const candidateFolders = Array.from(
+      new Set([
+        ...(show.folderPaths || []).map(toRuntimeNasPath),
+        ...(show.folderPath ? [toRuntimeNasPath(show.folderPath)] : []),
+      ].filter(Boolean))
+    );
+    for (const folder of candidateFolders) {
+      if (path.resolve(folder).toLowerCase() === path.resolve(NAS_ROOT).toLowerCase()) {
+        continue;
+      }
+      const vids = await collectVideoFilesInFolder(folder, false, 6);
+      for (const v of vids) {
+        const key = path.resolve(v.fullPath).toLowerCase();
+        if (seenPaths.has(key)) continue;
+        seenPaths.add(key);
+        entries.push({
+          title: `${show.title} - ${v.name}`,
+          streamUrl: `${proto}://${host}/api/stream?path=${encodeURIComponent(v.fullPath)}`,
+        });
+      }
+    }
+  }
+
+  if (entries.length === 0) {
+    return res.status(404).send('Nessun file video trovato per questa serie TV');
+  }
+
+  const seasonSuffix =
+    seasonFilter !== null ? ` - Stagione ${String(seasonFilter).padStart(2, '0')}` : '';
+  const safeDownloadName =
+    `${show.title}${seasonSuffix}`.replace(/[<>:"/\\|?*\r\n]+/g, ' ').trim() || 'series';
+
+  const m3u = buildMultiM3uPlaylist(entries);
   res.setHeader('Content-Type', 'audio/x-mpegurl; charset=utf-8');
   res.setHeader(
     'Content-Disposition',

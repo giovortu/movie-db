@@ -9,6 +9,7 @@ import {
   srtToWebVtt,
   findSubtitleFilesForVideo,
   buildM3uPlaylist,
+  buildMultiM3uPlaylist,
 } from '../src/streamUtils.js';
 
 test('getVideoMimeType maps common video extensions accurately', () => {
@@ -75,5 +76,17 @@ test('buildM3uPlaylist generates valid M3U playlist', () => {
   assert.equal(
     m3u,
     '#EXTM3U\n#EXTINF:-1,Inception 2010\nhttp://localhost:3001/api/stream?path=%2Fnas%2FInception.mkv\n'
+  );
+});
+
+test('buildMultiM3uPlaylist generates multi-episode M3U playlist', () => {
+  const m3u = buildMultiM3uPlaylist([
+    { title: 'Show - S01E01 - Pilot', streamUrl: 'http://localhost:3001/api/stream?path=1' },
+    { title: 'Show - S01E02 - Next', streamUrl: 'http://localhost:3001/api/stream?path=2' },
+    { title: 'Missing URL' },
+  ]);
+  assert.equal(
+    m3u,
+    '#EXTM3U\n#EXTINF:-1,Show - S01E01 - Pilot\nhttp://localhost:3001/api/stream?path=1\n#EXTINF:-1,Show - S01E02 - Next\nhttp://localhost:3001/api/stream?path=2\n'
   );
 });
