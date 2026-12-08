@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { scanUnmatchedVideos, writeNovaFilesToNas } from '../src/novaGenerator.js';
+import { scanUnmatchedVideos, writeNovaFilesToNas, writeNovaTvShowFilesToDir } from '../src/novaGenerator.js';
 import { scanNasDirectory } from '../src/scanner.js';
 
 async function writeFixture(filePath, content = '') {
@@ -157,6 +157,31 @@ test('writeNovaFilesToNas creates overall series NFO for titled season subfolder
     assert.equal(res.showNfoPath, path.join(showDir, 'Dark-tvshow.archos.nfo'));
     const rootEntries = await fs.readdir(showDir);
     assert.ok(rootEntries.includes('Dark-tvshow.archos.nfo'));
+  } finally {
+    await fs.rm(nasRoot, { recursive: true, force: true });
+  }
+});
+
+test('writeNovaTvShowFilesToDir writes show NFO cleanly on a directory with 0 video files', async () => {
+  const nasRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'movdb-showonly-'));
+  try {
+    const showDir = path.join(nasRoot, 'Daredevil Born Again');
+    await fs.mkdir(showDir, { recursive: true });
+
+    const res = await writeNovaTvShowFilesToDir({
+      targetDir: showDir,
+      showMeta: {
+        title: 'Daredevil: Rinascita',
+        tmdbId: '202555',
+        plot: 'Matt Murdock.',
+      },
+      overwriteShowNfo: true,
+    });
+
+    assert.equal(res.showNfoPath, path.join(showDir, 'Daredevil Rinascita-tvshow.archos.nfo'));
+    const content = await fs.readFile(res.showNfoPath, 'utf8');
+    assert.ok(content.includes('<title>Daredevil: Rinascita</title>'));
+    assert.ok(content.includes('<tmdbid>202555</tmdbid>'));
   } finally {
     await fs.rm(nasRoot, { recursive: true, force: true });
   }

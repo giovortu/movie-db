@@ -158,3 +158,31 @@ test('separates loose episodes in NAS root by show title and recovers missing S/
     await fs.rm(nasRoot, { recursive: true, force: true });
   }
 });
+
+test('does not steal another item poster/fanart in NAS root or shared folders', async () => {
+  const nasRoot = await makeTempNas();
+  try {
+    await writeFixture(
+      path.join(nasRoot, '28 Giorni Dopo.archos.nfo'),
+      `<movie><title>28 Giorni Dopo</title><year>2002</year></movie>`
+    );
+    await writeFixture(path.join(nasRoot, '28 Giorni Dopo.mkv'), 'movie');
+    await writeFixture(path.join(nasRoot, '28 Giorni Dopo-poster.archos.jpg'), 'poster');
+    await writeFixture(path.join(nasRoot, '28 Giorni Dopo-fanart.archos.jpg'), 'fanart');
+
+    await writeFixture(
+      path.join(nasRoot, 'Daredevil Born Again-tvshow.archos.nfo'),
+      `<tvshow><title>Daredevil: Born Again</title><tmdbid>202555</tmdbid></tvshow>`
+    );
+
+    const lib = await scanNasDirectory(nasRoot);
+    const movie = lib.items.find((x) => x.type === 'movie');
+    const show = lib.items.find((x) => x.type === 'tvshow');
+    assert.ok(movie && show);
+    assert.equal(movie.posterPath, path.join(nasRoot, '28 Giorni Dopo-poster.archos.jpg'));
+    assert.equal(show.posterPath, '');
+    assert.equal(show.fanartPath, '');
+  } finally {
+    await fs.rm(nasRoot, { recursive: true, force: true });
+  }
+});

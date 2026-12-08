@@ -1572,14 +1572,46 @@ app.post('/api/media/:id/reidentify', async (req, res) => {
     const showMeta = await fetchTmdbShowDetails(String(tmdbId));
     let videoEntries = [];
 
-    if (item.type === 'tvshow' && Array.isArray(item.episodes) && item.episodes.length > 0) {
-      videoEntries = item.episodes
-        .filter((e) => e.videoPath)
-        .map((e) => ({
-          videoPath: toRuntimeNasPath(e.videoPath),
-          season: e.season ?? 1,
-          episode: e.episode ?? 1,
-        }));
+    if (item.type === 'tvshow') {
+      const seenEpPaths = new Set();
+      for (const e of item.episodes || []) {
+        if (!e.videoPath) continue;
+        const vp = toRuntimeNasPath(e.videoPath);
+        const key = path.resolve(vp).toLowerCase();
+        if (!seenEpPaths.has(key)) {
+          seenEpPaths.add(key);
+          videoEntries.push({
+            videoPath: vp,
+            season: e.season ?? 1,
+            episode: e.episode ?? 1,
+          });
+        }
+      }
+
+      // Se la serie non aveva episodi indicizzati con videoPath, scansiona le sue cartelle (non-root) sul NAS
+      const candidateFolders = Array.from(
+        new Set([
+          ...(item.folderPaths || []).map(toRuntimeNasPath),
+          ...(runtimeFolder ? [runtimeFolder] : []),
+        ].filter(Boolean))
+      );
+      for (const folder of candidateFolders) {
+        if (path.resolve(folder).toLowerCase() === path.resolve(NAS_ROOT).toLowerCase()) {
+          continue;
+        }
+        const folderVids = await collectVideoFilesInFolder(folder, false, 6);
+        folderVids.forEach((v, i) => {
+          const key = path.resolve(v.fullPath).toLowerCase();
+          if (seenEpPaths.has(key)) return;
+          seenEpPaths.add(key);
+          const parsed = extractSeasonEpisodeFromPath(v.fullPath);
+          videoEntries.push({
+            videoPath: v.fullPath,
+            season: parsed.matched ? parsed.season : Number(season) || 1,
+            episode: parsed.matched ? parsed.episode : i + 1,
+          });
+        });
+      }
     } else if (item.type === 'movie') {
       if (!isRootNasDir) {
         const folderVids = await collectVideoFilesInFolder(runtimeFolder, false, 4);
@@ -1603,10 +1635,6 @@ app.post('/api/media/:id/reidentify', async (req, res) => {
       }
     }
 
-    if (videoEntries.length === 0) {
-      return res.status(400).json({ error: 'Nessun file video trovato per rigenerare la serie TV' });
-    }
-
     // Se era già una serie TV con vecchio *-tvshow.archos.nfo diverso, rimuovilo prima di scrivere il nuovo
     if (item.type === 'tvshow' && item.nfoPath) {
       const oldBase = path.basename(item.nfoPath).toLowerCase();
@@ -1614,6 +1642,72 @@ app.post('/api/media/:id/reidentify', async (req, res) => {
         await deleteFileIfSafe(item.nfoPath, []);
       }
     }
+
+    // Caso speciale: nessun file video trovato (es. *-tvshow.archos.nfo isolato o cartella serie vuota)
+    // Aggiorna comunque il file *-tvshow.archos.nfo, poster, fanart e la scheda in catalogo!
+    if (videoEntries.length === 0) {
+      let targetShowDir = '';
+      if (!isRootNasDir && runtimeFolder) {
+        targetShowDir = resolveTargetShowDir(runtimeFolder, { nasRoot: NAS_ROOT });
+      } else if (item.nfoPath) {
+        targetShowDir = path.dirname(toRuntimeNasPath(item.nfoPath));
+      } else {
+        targetShowDir = NAS_ROOT;
+      }
+
+      const showRes = await writeNovaTvShowFilesToDir({
+        targetDir: targetShowDir,
+        showMeta,
+        overwriteShowNfo: true,
+      });
+
+      const isTargetRoot =
+        path.resolve(targetShowDir).toLowerCase() === path.resolve(NAS_ROOT).toLowerCase();
+      const updatedShow = {
+        ...item,
+        id:
+          item.type === 'tvshow'
+            ? item.id
+            : makeId(
+                `tvshow::${isTargetRoot ? `root::${normalizeSeriesTitle(showMeta.title)}` : targetShowDir}`
+              ),
+        type: 'tvshow',
+        title: showMeta.title || item.title,
+        originalTitle: '',
+        overview: showMeta.plot || item.overview || '',
+        rating: showMeta.rating ?? item.rating ?? null,
+        year: showMeta.year ?? item.year ?? null,
+        premiered: showMeta.premiered || item.premiered || '',
+        mpaa: showMeta.mpaa || item.mpaa || '',
+        imdbId: showMeta.imdbId || item.imdbId || '',
+        tmdbId: showMeta.tmdbId || item.tmdbId || '',
+        genres: showMeta.genres?.length ? showMeta.genres : item.genres || [],
+        studios: showMeta.studios?.length ? showMeta.studios : item.studios || [],
+        actors: showMeta.actors?.length ? showMeta.actors : item.actors || [],
+        posterPath: showRes.posterPath || '',
+        fanartPath: showRes.fanartPath || '',
+        remotePoster: showMeta.posters?.[0] || item.remotePoster || '',
+        remoteFanart: showMeta.backdrops?.[0] || item.remoteFanart || '',
+        folderPath: targetShowDir,
+        folderPaths: [targetShowDir],
+        nfoPath: showRes.showNfoPath || item.nfoPath || '',
+        hasArchosNfo: true,
+        episodes: item.type === 'tvshow' ? item.episodes || [] : [],
+        seasonCount: item.type === 'tvshow' ? item.seasonCount || 0 : 0,
+        episodeCount: item.type === 'tvshow' ? item.episodeCount || 0 : 0,
+      };
+      library.items[idx] = updatedShow;
+
+      updateLibraryStats();
+      await saveCache(library);
+
+      return res.json({
+        message: `"${updatedShow.title}" identificata come Serie TV (metadati serie aggiornati).`,
+        item: enrichImageUrls(updatedShow),
+        stats: library.stats,
+      });
+    }
+
     // Rimuovi il vecchio elemento dalla lista prima di rigenerare (evita residui con vecchio ID)
     library.items.splice(idx, 1);
 

@@ -118,54 +118,66 @@ function getNfoStem(fileName) {
 /**
  * Finds local poster, fanart, and logo images in a directory for a given stem
  */
-function findLocalArtwork(stem, dirMap, parentDirMap = null) {
+function findLocalArtwork(stem, dirMap, parentDirMap = null, options = {}) {
+  const { allowGenericFallback = true, title = '' } = options;
   const stemLower = stem.toLowerCase();
   const cleanStemLower = stemLower.replace(/-tvshow$/, '');
+  const sanitizedTitleLower = title
+    ? title.replace(/[<>:"/\\|?*]/g, '').trim().toLowerCase()
+    : '';
+
+  const stemCandidates = [stemLower];
+  if (cleanStemLower && cleanStemLower !== stemLower) stemCandidates.push(cleanStemLower);
+  if (sanitizedTitleLower && !stemCandidates.includes(sanitizedTitleLower)) {
+    stemCandidates.push(sanitizedTitleLower);
+  }
 
   const getFile = (map, candidateLower) => {
     if (!map) return null;
     return map.get(candidateLower) || null;
   };
 
-  const posterCandidates = [
-    `${stemLower}-poster.archos.jpg`,
-    `${cleanStemLower}-poster.archos.jpg`,
-    `${stemLower}-poster.jpg`,
-    `${cleanStemLower}-poster.jpg`,
-    `${stemLower}-poster.png`,
-    `${cleanStemLower}-poster.png`,
-    `${stemLower}.archos.jpg`,
-    `${stemLower}.jpg`,
-    `${cleanStemLower}.jpg`,
-    `${cleanStemLower}-season01.archos.jpg`,
-    `poster.archos.jpg`,
-    `poster.jpg`,
-    `poster.png`,
-    `folder.jpg`,
-    `cover.jpg`,
-  ];
+  const posterCandidates = [];
+  for (const s of stemCandidates) {
+    posterCandidates.push(
+      `${s}-poster.archos.jpg`,
+      `${s}-poster.jpg`,
+      `${s}-poster.png`,
+      `${s}.archos.jpg`,
+      `${s}.jpg`,
+      `${s}-season01.archos.jpg`
+    );
+  }
+  if (allowGenericFallback) {
+    posterCandidates.push(
+      'poster.archos.jpg',
+      'poster.jpg',
+      'poster.png',
+      'folder.jpg',
+      'cover.jpg'
+    );
+  }
 
-  const fanartCandidates = [
-    `${stemLower}-fanart.archos.jpg`,
-    `${cleanStemLower}-fanart.archos.jpg`,
-    `${stemLower}-backdrop.jpg`,
-    `${cleanStemLower}-backdrop.jpg`,
-    `${stemLower}-fanart.jpg`,
-    `${cleanStemLower}-fanart.jpg`,
-    `${stemLower}-landscape.jpg`,
-    `${cleanStemLower}-landscape.jpg`,
-    `fanart.archos.jpg`,
-    `fanart.jpg`,
-    `backdrop.jpg`,
-    `landscape.jpg`,
-  ];
+  const fanartCandidates = [];
+  for (const s of stemCandidates) {
+    fanartCandidates.push(
+      `${s}-fanart.archos.jpg`,
+      `${s}-backdrop.jpg`,
+      `${s}-fanart.jpg`,
+      `${s}-landscape.jpg`
+    );
+  }
+  if (allowGenericFallback) {
+    fanartCandidates.push('fanart.archos.jpg', 'fanart.jpg', 'backdrop.jpg', 'landscape.jpg');
+  }
 
-  const logoCandidates = [
-    `${stemLower}-logo.png`,
-    `${cleanStemLower}-logo.png`,
-    `logo.png`,
-    `clearlogo.png`,
-  ];
+  const logoCandidates = [];
+  for (const s of stemCandidates) {
+    logoCandidates.push(`${s}-logo.png`);
+  }
+  if (allowGenericFallback) {
+    logoCandidates.push('logo.png', 'clearlogo.png');
+  }
 
   let posterPath = null;
   for (const c of posterCandidates) {
@@ -185,8 +197,8 @@ function findLocalArtwork(stem, dirMap, parentDirMap = null) {
     if (logoPath) break;
   }
 
-  // Fallback for dedicated folders: pick any *-poster.archos.jpg or *-fanart.archos.jpg
-  if (!posterPath && dirMap) {
+  // Fallback for dedicated single-item folders: pick any *-poster.archos.jpg or *-fanart.archos.jpg
+  if (allowGenericFallback && !posterPath && dirMap) {
     for (const [nameLower, fullPath] of dirMap.entries()) {
       if (nameLower.endsWith('-poster.archos.jpg') || nameLower.endsWith('-poster.jpg')) {
         posterPath = fullPath;
@@ -194,7 +206,7 @@ function findLocalArtwork(stem, dirMap, parentDirMap = null) {
       }
     }
   }
-  if (!fanartPath && dirMap) {
+  if (allowGenericFallback && !fanartPath && dirMap) {
     for (const [nameLower, fullPath] of dirMap.entries()) {
       if (
         nameLower.endsWith('-fanart.archos.jpg') ||
@@ -445,6 +457,21 @@ export async function scanNasDirectory(nasRoot, onProgress = () => {}, options =
   const tvShowsMap = new Map(); // showKey -> tvShow object
   const orphanEpisodes = [];
 
+  // Count primary items (movie + tvshow) per directory so shared folders don't bleed generic artwork
+  const dirPrimaryItemCount = new Map();
+  for (const entry of parsedEntries) {
+    if (entry.kind === 'movie' || entry.kind === 'tvshow') {
+      const key = path.resolve(entry.group.dirPath).toLowerCase();
+      dirPrimaryItemCount.set(key, (dirPrimaryItemCount.get(key) || 0) + 1);
+    }
+  }
+
+  const canUseGenericArtwork = (dirPath) => {
+    const key = path.resolve(dirPath).toLowerCase();
+    if (key === resolvedRootLower) return false;
+    return (dirPrimaryItemCount.get(key) || 0) <= 1;
+  };
+
   const isInsideKnownShowRoot = (dirPath) => {
     const norm = path.resolve(dirPath).toLowerCase();
     if (norm === resolvedRootLower) return false;
@@ -475,7 +502,10 @@ export async function scanNasDirectory(nasRoot, onProgress = () => {}, options =
       }
 
       const dirMap = dirFileMaps.get(group.dirPath);
-      const { posterPath, fanartPath, logoPath } = findLocalArtwork(group.stem, dirMap, null);
+      const { posterPath, fanartPath, logoPath } = findLocalArtwork(group.stem, dirMap, null, {
+        allowGenericFallback: canUseGenericArtwork(group.dirPath),
+        title: merged.title,
+      });
       const fallback = parseCleanFilename(group.stem);
       const title = merged.title || fallback.title;
       const year = merged.year || fallback.year;
@@ -525,7 +555,15 @@ export async function scanNasDirectory(nasRoot, onProgress = () => {}, options =
 
       const dirMap = dirFileMaps.get(group.dirPath);
       const rootDirMap = showRoot !== group.dirPath ? dirFileMaps.get(showRoot) : null;
-      const { posterPath, fanartPath, logoPath } = findLocalArtwork(group.stem, dirMap, rootDirMap);
+      const { posterPath, fanartPath, logoPath } = findLocalArtwork(
+        group.stem,
+        dirMap,
+        rootDirMap,
+        {
+          allowGenericFallback: !isLooseInRoot && canUseGenericArtwork(group.dirPath),
+          title: merged.title,
+        }
+      );
 
       const cleanStem = group.stem.replace(/-tvshow$/i, '');
       const fallback = parseCleanFilename(cleanStem);
@@ -629,7 +667,10 @@ export async function scanNasDirectory(nasRoot, onProgress = () => {}, options =
 
       const dirMap = dirFileMaps.get(group.dirPath);
       const rootDirMap = showRoot !== group.dirPath ? dirFileMaps.get(showRoot) : null;
-      const { posterPath, fanartPath } = findLocalArtwork(group.stem, dirMap, rootDirMap);
+      const { posterPath, fanartPath } = findLocalArtwork(group.stem, dirMap, rootDirMap, {
+        allowGenericFallback: !isLooseInRoot && canUseGenericArtwork(group.dirPath),
+        title: merged.showTitle,
+      });
 
       // Recover season/episode from filename/folder if missing from XML
       const pathEpInfo = extractSeasonEpisodeFromPath(videoFile?.fullPath || nfoFilePath);
