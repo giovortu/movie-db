@@ -3,34 +3,19 @@ import fsSync from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseNfoContent } from './nfoParser.js';
-import { parseCleanFilename, VIDEO_EXTENSIONS } from './scanner.js';
-import { resolveSeriesRootFolder } from './seriesFixer.js';
+import {
+  VIDEO_EXTENSIONS,
+  IGNORED_DIRS,
+  MAX_SCAN_DEPTH,
+  parseCleanFilename,
+  resolveSeriesRootFolder,
+  stripSeasonFolders,
+  extractSeasonEpisodeFromPath,
+  isIgnoredNfoFileName,
+} from './mediaUtils.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-
-const IGNORED_DIRS = new Set([
-  'subs',
-  'subtitles',
-  'featurettes',
-  'extras',
-  'sample',
-  'samples',
-  'behind the scenes',
-  'deleted scenes',
-  'interviews',
-  'scenes',
-  'shorts',
-  'trailers',
-  'other',
-  'novels',
-  'books',
-  'ost',
-  'soundtrack',
-  '.recycle',
-  '$recycle.bin',
-  'system volume information',
-]);
 
 /**
  * Ricarica dinamicamente TMDB_API_KEY e TMDB_READ_ACCESS_TOKEN dai file .env
@@ -115,24 +100,35 @@ async function tmdbFetch(endpoint, queryParams = {}) {
 }
 
 /**
- * Estrae informazioni di episodio (SxxExx, 1x02, Cd X di Y) o di film dal nome del file e cartella
+ * Estrae informazioni di episodio (SxxExx, 1x02, Cd X di Y, Season/01) o di film dal nome del file e cartella
  */
-export function analyzeVideoFilename(videoPath, nasRoot, existingTvShows = []) {
+export function analyzeVideoFilename(
+  videoPath,
+  nasRoot,
+  existingTvShows = [],
+  diskSeriesContext = null
+) {
   const fileName = path.basename(videoPath);
   const ext = path.extname(fileName);
   const stem = fileName.slice(0, -ext.length);
   const dirPath = path.dirname(videoPath);
 
-  // Controlla pattern S01E03, 1x03, Ep 03, Cd 4 di 5
-  const sxeMatch =
-    stem.match(/\bS(\d{1,2})[\.\s_-]*E(\d{1,3})\b/i) ||
-    stem.match(/\b(\d{1,2})x(\d{2,3})\b/i);
-  const cdPartMatch = stem.match(/\b(?:Cd|Parte?|Ep(?:isode)?)\s*(\d{1,2})\s*(?:di|of)\s*(\d{1,2})\b/i);
+  const epMatch = extractSeasonEpisodeFromPath(videoPath);
 
   // Cerca se la cartella appartiene già a una Serie TV indicizzata.
-  // Confronto per confini di cartella; la radice del NAS (o un contenitore come "CD")
-  // non identifica mai una serie. Vince la cartella più specifica (più lunga).
-  const seriesFolder = resolveSeriesRootFolder(nasRoot, dirPath);
+  // Confronto per confini di cartella; la radice del NAS non identifica mai una serie.
+  // Vince la cartella più specifica (più lunga).
+  const knownRoots = new Set();
+  for (const s of existingTvShows) {
+    for (const f of [...(s.folderPaths || []), ...(s.folderPath ? [s.folderPath] : [])]) {
+      if (f) knownRoots.add(path.resolve(f).toLowerCase());
+    }
+  }
+  if (diskSeriesContext?.seriesFolder) {
+    knownRoots.add(path.resolve(diskSeriesContext.seriesFolder).toLowerCase());
+  }
+
+  const seriesFolder = resolveSeriesRootFolder(nasRoot, dirPath, knownRoots);
   const norm = (p) => path.resolve(p).toLowerCase();
   const rootNorm = norm(nasRoot);
   const dirNorm = norm(dirPath);
@@ -141,6 +137,7 @@ export function analyzeVideoFilename(videoPath, nasRoot, existingTvShows = []) {
   let bestLen = -1;
   for (const s of existingTvShows) {
     for (const f of [...(s.folderPaths || []), ...(s.folderPath ? [s.folderPath] : [])]) {
+      if (!f) continue;
       const fNorm = norm(f);
       if (fNorm === rootNorm || !fNorm.startsWith(rootNorm)) continue;
       const within = dirNorm === fNorm || dirNorm.startsWith(fNorm + path.sep);
@@ -151,45 +148,39 @@ export function analyzeVideoFilename(videoPath, nasRoot, existingTvShows = []) {
     }
   }
 
-  if (sxeMatch || cdPartMatch || matchingShow) {
-    const season = sxeMatch ? parseInt(sxeMatch[1], 10) : 1;
-    const episode = sxeMatch
-      ? parseInt(sxeMatch[2], 10)
-      : cdPartMatch
-        ? parseInt(cdPartMatch[1], 10)
-        : 1;
+  const resolvedDiskContext = !matchingShow && diskSeriesContext ? diskSeriesContext : null;
 
-    let rawShowPart = stem;
-    if (sxeMatch) {
-      rawShowPart = stem.slice(0, sxeMatch.index);
-    } else if (cdPartMatch) {
-      rawShowPart = stem.slice(0, cdPartMatch.index);
-    }
-
+  if (epMatch.matched || matchingShow || resolvedDiskContext) {
+    const season = epMatch.season ?? 1;
+    const episode = epMatch.episode ?? 1;
+    const rawShowPart = epMatch.matched ? epMatch.rawShowPart : stem;
     const parsed = parseCleanFilename(rawShowPart || path.basename(seriesFolder));
+
+    const effectiveShow = matchingShow || resolvedDiskContext;
     return {
       detectedType: 'episode',
       stem,
       fileName,
       dirPath,
-      parsedTitle: matchingShow?.title || parsed.title,
-      parsedYear: matchingShow?.year || parsed.year,
+      seriesFolder,
+      parsedTitle: effectiveShow?.title || parsed.title,
+      parsedYear: effectiveShow?.year || parsed.year,
       season,
       episode,
-      matchedShow: matchingShow
+      matchedShow: effectiveShow
         ? {
-            id: matchingShow.id,
-            title: matchingShow.title,
-            tmdbId: matchingShow.tmdbId || '',
-            imdbId: matchingShow.imdbId || '',
-            year: matchingShow.year || null,
+            id: effectiveShow.id || '',
+            title: effectiveShow.title,
+            tmdbId: effectiveShow.tmdbId || '',
+            imdbId: effectiveShow.imdbId || '',
+            year: effectiveShow.year || null,
           }
         : null,
     };
   }
 
   // Film: usa il nome del file o della cartella dedicata
-  const isRootDir = path.resolve(dirPath) === path.resolve(nasRoot);
+  const isRootDir = path.resolve(dirPath).toLowerCase() === rootNorm;
   const parsedFromFile = parseCleanFilename(stem);
   const parsedFromFolder = !isRootDir
     ? parseCleanFilename(path.basename(dirPath))
@@ -200,12 +191,54 @@ export function analyzeVideoFilename(videoPath, nasRoot, existingTvShows = []) {
     stem,
     fileName,
     dirPath,
+    seriesFolder,
     parsedTitle: parsedFromFile.title || parsedFromFolder.title || stem,
     parsedYear: parsedFromFile.year || parsedFromFolder.year || null,
     season: null,
     episode: null,
     matchedShow: null,
   };
+}
+
+async function detectDiskSeriesInDir(dirPath, fileMap, nasRoot) {
+  const tvshowCandidates = [];
+  for (const [lowerName, fullPath] of fileMap.entries()) {
+    if (
+      lowerName.endsWith('-tvshow.archos.nfo') ||
+      lowerName === 'tvshow.archos.nfo' ||
+      lowerName === 'tvshow.nfo' ||
+      lowerName.endsWith('-tvshow.nfo')
+    ) {
+      tvshowCandidates.push({ lowerName, fullPath });
+    }
+  }
+  if (tvshowCandidates.length === 0) return null;
+
+  // Prefer .archos.nfo over standard .nfo
+  tvshowCandidates.sort((a, b) => {
+    const aArchos = a.lowerName.endsWith('.archos.nfo') ? 0 : 1;
+    const bArchos = b.lowerName.endsWith('.archos.nfo') ? 0 : 1;
+    return aArchos - bArchos;
+  });
+
+  for (const cand of tvshowCandidates) {
+    try {
+      const raw = await fs.readFile(cand.fullPath, 'utf8');
+      const parsed = parseNfoContent(raw);
+      if (parsed?.kind === 'tvshow' && parsed.data) {
+        return {
+          title: parsed.data.title || parseCleanFilename(path.basename(dirPath)).title,
+          tmdbId: parsed.data.tmdbId || '',
+          imdbId: parsed.data.imdbId || '',
+          year: parsed.data.year || null,
+          seriesFolder: stripSeasonFolders(nasRoot, dirPath),
+        };
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return null;
 }
 
 /**
@@ -215,8 +248,8 @@ export async function scanUnmatchedVideos(nasRoot, libraryItems = []) {
   const unmatched = [];
   const existingTvShows = libraryItems.filter((x) => x.type === 'tvshow');
 
-  async function walk(currentDir, depth = 0) {
-    if (depth > 12) return;
+  async function walk(currentDir, depth = 0, parentDiskShow = null) {
+    if (depth > MAX_SCAN_DEPTH) return;
     let entries;
     try {
       entries = await fs.readdir(currentDir, { withFileTypes: true });
@@ -245,11 +278,20 @@ export async function scanUnmatchedVideos(nasRoot, libraryItems = []) {
       }
     }
 
+    // Rileva eventuale *-tvshow.archos.nfo / tvshow.nfo nella cartella corrente (es. serie non ancora indicizzata)
+    const dirDiskShow = await detectDiskSeriesInDir(currentDir, fileMap, nasRoot);
+    const activeDiskShow = dirDiskShow || parentDiskShow;
+
     for (const v of videos) {
       const stem = v.name.slice(0, -v.ext.length);
       const stemLower = stem.toLowerCase();
       const archosNfoPath = fileMap.get(`${stemLower}.archos.nfo`);
-      const stdNfoPath = fileMap.get(`${stemLower}.nfo`) || fileMap.get('movie.nfo');
+      // Ignore `movie.nfo` globally
+      const rawStdNfoPath = fileMap.get(`${stemLower}.nfo`);
+      const stdNfoPath =
+        rawStdNfoPath && !isIgnoredNfoFileName(path.basename(rawStdNfoPath))
+          ? rawStdNfoPath
+          : null;
 
       let archosParsed = null;
       if (archosNfoPath) {
@@ -290,7 +332,12 @@ export async function scanUnmatchedVideos(nasRoot, libraryItems = []) {
         // ignore
       }
 
-      const analysis = analyzeVideoFilename(v.fullPath, nasRoot, existingTvShows);
+      const analysis = analyzeVideoFilename(
+        v.fullPath,
+        nasRoot,
+        existingTvShows,
+        activeDiskShow
+      );
 
       // Per un .archos.nfo incompleto usa i suoi dati (titolo, anno, S/E) come base
       const baseParsed = stdParsed || archosParsed;
@@ -299,6 +346,7 @@ export async function scanUnmatchedVideos(nasRoot, libraryItems = []) {
         videoPath: v.fullPath,
         fileName: v.name,
         dirPath: currentDir,
+        seriesFolder: analysis.seriesFolder,
         stem,
         sizeBytes,
         status: isIncomplete ? 'incomplete_nfo' : stdParsed ? 'missing_archos' : 'missing_nfo',
@@ -320,11 +368,11 @@ export async function scanUnmatchedVideos(nasRoot, libraryItems = []) {
     const CONCURRENCY = 8;
     for (let i = 0; i < subDirs.length; i += CONCURRENCY) {
       const chunk = subDirs.slice(i, i + CONCURRENCY);
-      await Promise.all(chunk.map((d) => walk(d, depth + 1)));
+      await Promise.all(chunk.map((d) => walk(d, depth + 1, activeDiskShow)));
     }
   }
 
-  await walk(nasRoot, 0);
+  await walk(nasRoot, 0, null);
   unmatched.sort((a, b) => a.fileName.localeCompare(b.fileName, 'it'));
   return unmatched;
 }
@@ -371,112 +419,130 @@ export async function searchTmdb({ query, year, type = 'movie' }) {
 }
 
 /**
+ * Recupera i dettagli della sola Serie TV da TMDb (riutilizzabile per generazioni batch)
+ */
+export async function fetchTmdbShowDetails(tmdbId) {
+  const showData = await tmdbFetch(`/tv/${tmdbId}`, {
+    language: 'it-IT',
+    append_to_response: 'credits,content_ratings,external_ids,images',
+    include_image_language: 'it,en,null',
+  });
+
+  let plot = showData.overview || '';
+  if (!plot) {
+    const enShow = await tmdbFetch(`/tv/${tmdbId}`, { language: 'en-US' }).catch(() => null);
+    if (enShow?.overview) plot = enShow.overview;
+  }
+
+  const ratingList = showData.content_ratings?.results || [];
+  const mpaaEntry =
+    ratingList.find((r) => r.iso_3166_1 === 'IT') ||
+    ratingList.find((r) => r.iso_3166_1 === 'US') ||
+    ratingList[0];
+
+  const posters = [
+    ...(showData.poster_path ? [showData.poster_path] : []),
+    ...(showData.images?.posters || []).map((p) => p.file_path),
+  ]
+    .filter(Boolean)
+    .slice(0, 10)
+    .map((p) => `https://image.tmdb.org/t/p/w342${p}`);
+
+  const backdrops = [
+    ...(showData.backdrop_path ? [showData.backdrop_path] : []),
+    ...(showData.images?.backdrops || []).map((b) => b.file_path),
+  ]
+    .filter(Boolean)
+    .slice(0, 10)
+    .map((b) => `https://image.tmdb.org/t/p/w1280${b}`);
+
+  return {
+    title: showData.name || showData.original_name || '',
+    rating: showData.vote_average ? Math.round(showData.vote_average * 10) / 10 : null,
+    plot,
+    mpaa: mpaaEntry?.rating || '',
+    premiered: showData.first_air_date || '',
+    year: showData.first_air_date ? parseInt(showData.first_air_date.slice(0, 4), 10) : null,
+    tmdbId: String(showData.id),
+    imdbId: showData.external_ids?.imdb_id || '',
+    genres: (showData.genres || []).map((g) => g.name),
+    studios: (showData.networks || showData.production_companies || []).map((s) => s.name),
+    actors: (showData.credits?.cast || []).slice(0, 20).map((c) => ({
+      name: c.name,
+      role: c.character || '',
+    })),
+    posters,
+    backdrops,
+  };
+}
+
+/**
+ * Recupera i dettagli di un singolo episodio usando showMeta già scaricato
+ */
+export async function fetchTmdbEpisodeDetails({ tmdbId, showMeta, season = 1, episode = 1 }) {
+  let epData = await tmdbFetch(`/tv/${tmdbId}/season/${season}/episode/${episode}`, {
+    language: 'it-IT',
+    append_to_response: 'credits,external_ids',
+  }).catch(() => null);
+
+  if (epData && !epData.overview) {
+    const enEp = await tmdbFetch(`/tv/${tmdbId}/season/${season}/episode/${episode}`, {
+      language: 'en-US',
+    }).catch(() => null);
+    if (enEp?.overview) epData.overview = enEp.overview;
+  }
+
+  const epDirectors = (epData?.crew || [])
+    .filter((c) => c.job === 'Director')
+    .map((c) => c.name);
+  const epWriters = (epData?.crew || [])
+    .filter((c) => c.department === 'Writing' || ['Writer', 'Screenplay', 'Teleplay'].includes(c.job))
+    .map((c) => c.name);
+
+  const epActors = [
+    ...(showMeta.actors || []),
+    ...((epData?.guest_stars || []).slice(0, 15).map((g) => ({
+      name: g.name,
+      role: g.character || '',
+    }))),
+  ];
+
+  return {
+    title: epData?.name || `Episodio ${episode}`,
+    showTitle: showMeta.title,
+    rating: epData?.vote_average
+      ? Math.round(epData.vote_average * 10) / 10
+      : showMeta.rating,
+    season: Number(season) || 1,
+    episode: Number(episode) || 1,
+    plot: epData?.overview || showMeta.plot || '',
+    mpaa: showMeta.mpaa || '',
+    imdbId: epData?.external_ids?.imdb_id || showMeta.imdbId || '',
+    tmdbId: String(epData?.id || showMeta.tmdbId),
+    aired: epData?.air_date || showMeta.premiered || '',
+    directors: epDirectors,
+    writers: epWriters,
+    actors: epActors,
+  };
+}
+
+/**
  * Recupera i metadati completi da TMDb per generare i file .archos.nfo e le immagini Nova Video Player
  */
 export async function fetchTmdbFullDetails({ tmdbId, type = 'movie', season = 1, episode = 1 }) {
   if (type === 'episode' || type === 'tvshow') {
-    const showData = await tmdbFetch(`/tv/${tmdbId}`, {
-      language: 'it-IT',
-      append_to_response: 'credits,content_ratings,external_ids,images',
-      include_image_language: 'it,en,null',
-    });
-
-    let plot = showData.overview || '';
-    if (!plot) {
-      const enShow = await tmdbFetch(`/tv/${tmdbId}`, { language: 'en-US' }).catch(() => null);
-      if (enShow?.overview) plot = enShow.overview;
-    }
-
-    const ratingList = showData.content_ratings?.results || [];
-    const mpaaEntry =
-      ratingList.find((r) => r.iso_3166_1 === 'IT') ||
-      ratingList.find((r) => r.iso_3166_1 === 'US') ||
-      ratingList[0];
-
-    const posters = [
-      ...(showData.poster_path ? [showData.poster_path] : []),
-      ...(showData.images?.posters || []).map((p) => p.file_path),
-    ]
-      .filter(Boolean)
-      .slice(0, 10)
-      .map((p) => `https://image.tmdb.org/t/p/w342${p}`);
-
-    const backdrops = [
-      ...(showData.backdrop_path ? [showData.backdrop_path] : []),
-      ...(showData.images?.backdrops || []).map((b) => b.file_path),
-    ]
-      .filter(Boolean)
-      .slice(0, 10)
-      .map((b) => `https://image.tmdb.org/t/p/w1280${b}`);
-
-    const showMeta = {
-      title: showData.name || showData.original_name || '',
-      rating: showData.vote_average ? Math.round(showData.vote_average * 10) / 10 : null,
-      plot,
-      mpaa: mpaaEntry?.rating || '',
-      premiered: showData.first_air_date || '',
-      year: showData.first_air_date ? parseInt(showData.first_air_date.slice(0, 4), 10) : null,
-      tmdbId: String(showData.id),
-      imdbId: showData.external_ids?.imdb_id || '',
-      genres: (showData.genres || []).map((g) => g.name),
-      studios: (showData.networks || showData.production_companies || []).map((s) => s.name),
-      actors: (showData.credits?.cast || []).slice(0, 20).map((c) => ({
-        name: c.name,
-        role: c.character || '',
-      })),
-      posters,
-      backdrops,
-    };
+    const showMeta = await fetchTmdbShowDetails(tmdbId);
 
     if (type === 'tvshow') {
       return { showMeta, episodeMeta: null };
     }
 
-    // Recupera anche i dettagli del singolo episodio
-    let epData = await tmdbFetch(`/tv/${tmdbId}/season/${season}/episode/${episode}`, {
-      language: 'it-IT',
-      append_to_response: 'credits,external_ids',
-    }).catch(() => null);
-
-    if (epData && !epData.overview) {
-      const enEp = await tmdbFetch(`/tv/${tmdbId}/season/${season}/episode/${episode}`, {
-        language: 'en-US',
-      }).catch(() => null);
-      if (enEp?.overview) epData.overview = enEp.overview;
-    }
-
-    const epDirectors = (epData?.crew || [])
-      .filter((c) => c.job === 'Director')
-      .map((c) => c.name);
-    const epWriters = (epData?.crew || [])
-      .filter((c) => c.department === 'Writing' || ['Writer', 'Screenplay', 'Teleplay'].includes(c.job))
-      .map((c) => c.name);
-
-    const epActors = [
-      ...(showMeta.actors || []),
-      ...((epData?.guest_stars || []).slice(0, 15).map((g) => ({
-        name: g.name,
-        role: g.character || '',
-      }))),
-    ];
-
-    const episodeMeta = {
-      title: epData?.name || `Episodio ${episode}`,
-      showTitle: showMeta.title,
-      rating: epData?.vote_average
-        ? Math.round(epData.vote_average * 10) / 10
-        : showMeta.rating,
-      season: Number(season) || 1,
-      episode: Number(episode) || 1,
-      plot: epData?.overview || showMeta.plot || '',
-      mpaa: showMeta.mpaa || '',
-      imdbId: epData?.external_ids?.imdb_id || showMeta.imdbId || '',
-      tmdbId: String(epData?.id || showMeta.tmdbId),
-      aired: epData?.air_date || showMeta.premiered || '',
-      directors: epDirectors,
-      writers: epWriters,
-      actors: epActors,
-    };
+    const episodeMeta = await fetchTmdbEpisodeDetails({
+      tmdbId,
+      showMeta,
+      season,
+      episode,
+    });
 
     return { showMeta, episodeMeta };
   }
@@ -734,6 +800,22 @@ function sanitizeFilePrefix(name) {
   return name.replace(/[<>:"/\\|?*]/g, '').trim() || 'Show';
 }
 
+async function findExistingShowNfoInDir(dirPath) {
+  try {
+    const entries = await fs.readdir(dirPath, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      const lower = entry.name.toLowerCase();
+      if (lower.endsWith('-tvshow.archos.nfo') || lower === 'tvshow.archos.nfo') {
+        return path.join(dirPath, entry.name);
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return '';
+}
+
 /**
  * Scrive sul NAS i file .archos.nfo e le locandine -poster.archos.jpg / -fanart.archos.jpg
  * 100% compatibili con Nova Video Player.
@@ -744,6 +826,7 @@ export async function writeNovaFilesToNas({
   movieMeta = null,
   showMeta = null,
   episodeMeta = null,
+  overwriteShowNfo = false,
 }) {
   const dirPath = path.dirname(videoPath);
   const ext = path.extname(videoPath);
@@ -769,7 +852,12 @@ export async function writeNovaFilesToNas({
       createdFiles.push(fanartPath);
     }
 
-    return { nfoPath, posterPath, fanartPath, createdFiles };
+    return {
+      nfoPath,
+      posterPath: fsSync.existsSync(posterPath) ? posterPath : '',
+      fanartPath: fsSync.existsSync(fanartPath) ? fanartPath : '',
+      createdFiles,
+    };
   }
 
   if (type === 'episode' && episodeMeta) {
@@ -779,7 +867,11 @@ export async function writeNovaFilesToNas({
     await fs.writeFile(epNfoPath, epXml, 'utf8');
     createdFiles.push(epNfoPath);
 
-    // 2. Se abbiamo showMeta e nella cartella non esiste ancora *-tvshow.archos.nfo, crealo con poster e fanart
+    let resolvedShowNfoPath = '';
+    let resolvedPosterPath = '';
+    let resolvedFanartPath = '';
+
+    // 2. Se abbiamo showMeta, verifica se nella cartella esiste già un *-tvshow.archos.nfo; altrimenti crealo
     if (showMeta && showMeta.title) {
       const showPrefix = sanitizeFilePrefix(showMeta.title);
       const showNfoPath = path.join(dirPath, `${showPrefix}-tvshow.archos.nfo`);
@@ -791,31 +883,45 @@ export async function writeNovaFilesToNas({
         `${showPrefix}-season${seasonNumStr}.archos.jpg`
       );
 
-      if (!fsSync.existsSync(showNfoPath)) {
+      const existingShowNfo = await findExistingShowNfoInDir(dirPath);
+      if (overwriteShowNfo || !existingShowNfo) {
         await fs.writeFile(showNfoPath, buildNovaTvShowXml(showMeta), 'utf8');
         createdFiles.push(showNfoPath);
+        resolvedShowNfoPath = showNfoPath;
+      } else {
+        resolvedShowNfoPath = existingShowNfo;
       }
+
       const posterUrl = showMeta.posterUrl || showMeta.posters?.[0] || '';
       const backdropUrl = showMeta.backdropUrl || showMeta.backdrops?.[0] || '';
 
-      if (posterUrl && !fsSync.existsSync(showPosterPath)) {
+      if (posterUrl && (overwriteShowNfo || !fsSync.existsSync(showPosterPath))) {
         if (await downloadImageToFile(posterUrl, showPosterPath)) {
           createdFiles.push(showPosterPath);
         }
       }
-      if (posterUrl && !fsSync.existsSync(seasonPosterPath)) {
+      if (posterUrl && (overwriteShowNfo || !fsSync.existsSync(seasonPosterPath))) {
         if (await downloadImageToFile(posterUrl, seasonPosterPath)) {
           createdFiles.push(seasonPosterPath);
         }
       }
-      if (backdropUrl && !fsSync.existsSync(showFanartPath)) {
+      if (backdropUrl && (overwriteShowNfo || !fsSync.existsSync(showFanartPath))) {
         if (await downloadImageToFile(backdropUrl, showFanartPath)) {
           createdFiles.push(showFanartPath);
         }
       }
+
+      if (fsSync.existsSync(showPosterPath)) resolvedPosterPath = showPosterPath;
+      if (fsSync.existsSync(showFanartPath)) resolvedFanartPath = showFanartPath;
     }
 
-    return { nfoPath: epNfoPath, createdFiles };
+    return {
+      nfoPath: epNfoPath,
+      showNfoPath: resolvedShowNfoPath,
+      posterPath: resolvedPosterPath,
+      fanartPath: resolvedFanartPath,
+      createdFiles,
+    };
   }
 
   throw new Error('Dati metadati non validi per la scrittura Nova Video Player');

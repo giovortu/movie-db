@@ -354,6 +354,11 @@ export default function App() {
               <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                 <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
                 <span className="font-semibold">{fixReport.message}</span>
+                {fixReport.report?.removedMovieConflictsCount > 0 && (
+                  <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 text-[11px] font-semibold">
+                    {fixReport.report.removedMovieConflictsCount} conflitti/movie.nfo rimossi
+                  </span>
+                )}
                 {fixReport.report?.mergedTitles?.length > 0 && (
                   <span className="text-indigo-300/90 line-clamp-1">
                     ({fixReport.report.mergedTitles.join(', ')})

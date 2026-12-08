@@ -22,6 +22,9 @@ import {
   Trash2,
   AlertTriangle,
   ArrowLeft,
+  Wand2,
+  Search,
+  RefreshCw,
 } from 'lucide-react';
 
 function formatBytes(bytes) {
@@ -58,6 +61,20 @@ export default function MediaDetailModal({
   const [deletePhysicalFiles, setDeletePhysicalFiles] = useState(true);
   const [deleting, setDeleting] = useState(false);
   const [actionFeedback, setActionFeedback] = useState(null);
+
+  // Re-identify / switch Movie <-> TV Show states
+  const [showReidentify, setShowReidentify] = useState(false);
+  const [reidentifyType, setReidentifyType] = useState(
+    itemSummary.type === 'tvshow' ? 'tvshow' : 'movie'
+  );
+  const [reidentifyQuery, setReidentifyQuery] = useState(itemSummary.title || '');
+  const [reidentifyYear, setReidentifyYear] = useState(
+    itemSummary.year ? String(itemSummary.year) : ''
+  );
+  const [reidentifySearching, setReidentifySearching] = useState(false);
+  const [reidentifyResults, setReidentifyResults] = useState([]);
+  const [reidentifyError, setReidentifyError] = useState('');
+  const [reidentifying, setReidentifying] = useState(false);
 
   const loadDetail = () => {
     setLoading(true);
@@ -168,6 +185,83 @@ export default function MediaDetailModal({
       setActionFeedback({ type: 'error', text: err.message });
     } finally {
       setDeleting(false);
+    }
+  };
+
+  const handleSearchReidentify = async (e) => {
+    if (e) e.preventDefault();
+    if (!reidentifyQuery.trim()) return;
+    setReidentifySearching(true);
+    setReidentifyError('');
+    try {
+      const params = new URLSearchParams({
+        q: reidentifyQuery.trim(),
+        type: reidentifyType,
+      });
+      if (reidentifyYear) params.set('year', String(reidentifyYear).trim());
+      const res = await fetch(`/api/tmdb/search?${params.toString()}`);
+      const json = await res.json();
+      if (!res.ok) {
+        setReidentifyError(json.error || 'Errore ricerca TMDb');
+        setReidentifyResults([]);
+      } else {
+        setReidentifyResults(json.results || []);
+        if ((json.results || []).length === 0) {
+          setReidentifyError('Nessun risultato trovato su TMDb.');
+        }
+      }
+    } catch (err) {
+      setReidentifyError(err.message);
+    } finally {
+      setReidentifySearching(false);
+    }
+  };
+
+  const handleApplyReidentify = async (tmdbId) => {
+    if (reidentifying) return;
+    setReidentifying(true);
+    setActionFeedback(null);
+    try {
+      const res = await fetch(`/api/media/${encodeURIComponent(detail.id)}/reidentify`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          targetType: reidentifyType,
+          tmdbId: String(tmdbId),
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setActionFeedback({
+          type: 'error',
+          text: json.error || 'Errore durante la ri-identificazione.',
+        });
+      } else {
+        setShowReidentify(false);
+        setReidentifyResults([]);
+        setActionFeedback({ type: 'success', text: json.message });
+        if (json.item) {
+          setDetail(json.item);
+          // Ricarica i dettagli completi dal backend con il nuovo ID
+          fetch(`/api/media/${encodeURIComponent(json.item.id)}`)
+            .then((r) => (r.ok ? r.json() : json.item))
+            .then((full) => {
+              setDetail(full);
+              if (full.episodes?.length > 0) {
+                const seasons = Array.from(new Set(full.episodes.map((e) => e.season))).sort(
+                  (a, b) => a - b
+                );
+                setSelectedSeason(seasons[0] ?? 1);
+              }
+            })
+            .catch(() => {});
+        }
+        if (onChanged) await onChanged();
+      }
+    } catch (err) {
+      setActionFeedback({ type: 'error', text: err.message });
+    } finally {
+      setReidentifying(false);
     }
   };
 
@@ -333,16 +427,38 @@ export default function MediaDetailModal({
                   )}
                 </div>
 
-                {/* Desktop Delete Button */}
+                {/* Desktop Action Buttons (Re-identify & Delete) */}
                 {!confirmDeleteMedia && (
-                  <button
-                    type="button"
-                    onClick={() => setConfirmDeleteMedia(true)}
-                    className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 text-xs font-semibold transition-colors cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    {isTv ? 'Elimina Serie' : 'Elimina Film'}
-                  </button>
+                  <div className="hidden sm:flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowReidentify((v) => !v);
+                        setReidentifyType(detail.type === 'tvshow' ? 'tvshow' : 'movie');
+                        setReidentifyQuery(detail.title || '');
+                        setReidentifyYear(detail.year ? String(detail.year) : '');
+                        setReidentifyResults([]);
+                        setReidentifyError('');
+                      }}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                        showReidentify
+                          ? 'bg-amber-500 text-slate-950 border-amber-400'
+                          : 'bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 border-indigo-500/30'
+                      }`}
+                      title="Ri-identifica su TMDb o converti tra Film e Serie TV"
+                    >
+                      <Wand2 className="w-3.5 h-3.5" />
+                      Ri-identifica
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteMedia(true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 text-xs font-semibold transition-colors cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      {isTv ? 'Elimina Serie' : 'Elimina Film'}
+                    </button>
+                  </div>
                 )}
               </div>
 
@@ -442,9 +558,28 @@ export default function MediaDetailModal({
             </div>
           </div>
 
-          {/* Mobile Delete Button & Confirmation Box */}
+          {/* Mobile Action Buttons & Confirmation Box */}
           {!confirmDeleteMedia && (
-            <div className="sm:hidden mt-3 flex justify-end">
+            <div className="sm:hidden mt-3 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowReidentify((v) => !v);
+                  setReidentifyType(detail.type === 'tvshow' ? 'tvshow' : 'movie');
+                  setReidentifyQuery(detail.title || '');
+                  setReidentifyYear(detail.year ? String(detail.year) : '');
+                  setReidentifyResults([]);
+                  setReidentifyError('');
+                }}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold ${
+                  showReidentify
+                    ? 'bg-amber-500 text-slate-950 border-amber-400'
+                    : 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30'
+                }`}
+              >
+                <Wand2 className="w-3.5 h-3.5" />
+                Ri-identifica
+              </button>
               <button
                 type="button"
                 onClick={() => setConfirmDeleteMedia(true)}
@@ -453,6 +588,140 @@ export default function MediaDetailModal({
                 <Trash2 className="w-3.5 h-3.5" />
                 {isTv ? 'Elimina Serie TV' : 'Elimina Film'}
               </button>
+            </div>
+          )}
+
+          {/* Inline Re-identify / Switch Type Panel */}
+          {showReidentify && (
+            <div className="my-4 p-4 rounded-xl bg-slate-950/90 border border-indigo-500/40 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-bold uppercase tracking-wider text-indigo-300 flex items-center gap-1.5">
+                  <Wand2 className="w-4 h-4 text-indigo-400" />
+                  Ri-identifica su TMDb / Cambia tipo (Film ↔ Serie TV)
+                </div>
+                <div className="flex items-center gap-2">
+                  <div className="flex items-center bg-slate-900 p-1 rounded-lg border border-slate-800">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setReidentifyType('movie');
+                        setReidentifyResults([]);
+                      }}
+                      className={`px-2.5 py-1 rounded text-xs font-semibold cursor-pointer ${
+                        reidentifyType === 'movie'
+                          ? 'bg-amber-500 text-slate-950'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      Film
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setReidentifyType('tvshow');
+                        setReidentifyResults([]);
+                      }}
+                      className={`px-2.5 py-1 rounded text-xs font-semibold cursor-pointer ${
+                        reidentifyType === 'tvshow'
+                          ? 'bg-indigo-500 text-white'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      Serie TV
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowReidentify(false)}
+                    className="p-1 text-slate-400 hover:text-white cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              <form
+                onSubmit={handleSearchReidentify}
+                className="grid grid-cols-1 sm:grid-cols-12 gap-2 text-xs"
+              >
+                <div className="sm:col-span-7">
+                  <input
+                    type="text"
+                    value={reidentifyQuery}
+                    onChange={(e) => setReidentifyQuery(e.target.value)}
+                    placeholder={
+                      reidentifyType === 'tvshow' ? 'Titolo Serie TV...' : 'Titolo Film...'
+                    }
+                    className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white focus:outline-none focus:border-indigo-500"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <input
+                    type="number"
+                    value={reidentifyYear}
+                    onChange={(e) => setReidentifyYear(e.target.value)}
+                    placeholder="Anno"
+                    className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white focus:outline-none focus:border-indigo-500"
+                  />
+                </div>
+                <div className="sm:col-span-3">
+                  <button
+                    type="submit"
+                    disabled={reidentifySearching}
+                    className="w-full py-2 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    {reidentifySearching ? (
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Search className="w-3.5 h-3.5" />
+                    )}
+                    {reidentifySearching ? 'Ricerca...' : 'Cerca su TMDb'}
+                  </button>
+                </div>
+              </form>
+
+              {reidentifyError && <p className="text-xs text-rose-300">{reidentifyError}</p>}
+
+              {reidentifyResults.length > 0 && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-64 overflow-y-auto pr-1">
+                  {reidentifyResults.map((r) => (
+                    <div
+                      key={r.tmdbId}
+                      className="flex gap-2.5 p-2.5 rounded-lg bg-slate-900 border border-slate-800 hover:border-indigo-500/40"
+                    >
+                      <div className="w-12 h-18 rounded bg-slate-950 overflow-hidden shrink-0 border border-slate-800">
+                        {r.posterUrl ? (
+                          <img
+                            src={r.posterUrl}
+                            alt={r.title}
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center text-slate-700">
+                            <Film className="w-4 h-4" />
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex-1 min-w-0 flex flex-col justify-between gap-1.5">
+                        <div>
+                          <div className="font-bold text-xs text-white truncate">{r.title}</div>
+                          <div className="text-[10px] text-slate-400">
+                            {r.year || '—'} • TMDb {r.tmdbId}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={reidentifying}
+                          onClick={() => handleApplyReidentify(r.tmdbId)}
+                          className="self-end px-2.5 py-1 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-[11px] cursor-pointer disabled:opacity-50"
+                        >
+                          {reidentifying ? 'Applicazione...' : 'Applica'}
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 

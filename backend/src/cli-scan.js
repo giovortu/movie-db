@@ -28,3 +28,6 @@ await fs.mkdir(path.dirname(CACHE_FILE), { recursive: true });
 await fs.writeFile(CACHE_FILE, JSON.stringify(result), 'utf8');
 console.log(`Cache salvata in: ${CACHE_FILE}`);
 console.log(`Statistiche:`, result.stats);
+if (result.fixReport && result.fixReport.totalFixedCount > 0) {
+  console.log(`Normalizzazione serie:`, result.fixReport);
+}

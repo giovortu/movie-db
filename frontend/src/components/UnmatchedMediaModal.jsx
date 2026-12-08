@@ -15,6 +15,7 @@ import {
   Edit3,
   Save,
   ArrowLeft,
+  Layers,
 } from 'lucide-react';
 
 function formatBytes(bytes) {
@@ -42,6 +43,8 @@ export default function UnmatchedMediaModal({ onClose, onCatalogUpdated }) {
 
   // Active item being matched/edited
   const [activeItem, setActiveItem] = useState(null);
+  const [batchGroup, setBatchGroup] = useState(null); // { key, folderPath, title, year, matchedShow, items }
+  const [batchItems, setBatchItems] = useState([]); // [{ videoPath, fileName, season, episode }]
   const [mediaType, setMediaType] = useState('movie'); // 'movie' | 'episode'
   const [searchTitle, setSearchTitle] = useState('');
   const [searchYear, setSearchYear] = useState('');
@@ -104,6 +107,8 @@ export default function UnmatchedMediaModal({ onClose, onCatalogUpdated }) {
   }, [fetchUnmatched, onClose]);
 
   const selectUnmatchedItem = (item) => {
+    setBatchGroup(null);
+    setBatchItems([]);
     setActiveItem(item);
     setMediaType(item.detectedType || 'movie');
     setSearchTitle(item.parsedTitle || '');
@@ -161,8 +166,86 @@ export default function UnmatchedMediaModal({ onClose, onCatalogUpdated }) {
     }
   };
 
-  const handleGenerateFromTmdb = async (tmdbId, targetItem = activeItem) => {
+  const openBatchGroup = (group) => {
+    setActiveItem(null);
+    setBatchGroup(group);
+    setBatchItems(
+      group.items.map((it) => ({
+        videoPath: it.videoPath,
+        fileName: it.fileName,
+        season: it.season ?? 1,
+        episode: it.episode ?? 1,
+      }))
+    );
+    setMediaType('episode');
+    setSearchTitle(group.title || '');
+    setSearchYear(group.year ? String(group.year) : '');
+    setTmdbResults([]);
+    setTmdbError('');
+    setShowManualEditor(false);
+  };
+
+  const handleGenerateBatchFromTmdb = async (tmdbId, targetItems = batchItems) => {
+    if (!targetItems || targetItems.length === 0 || saving) return;
+    setSaving(true);
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/unmatched/generate-batch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          tmdbId: String(tmdbId),
+          type: 'episode',
+          items: targetItems.map((it) => ({
+            videoPath: it.videoPath,
+            season: Number(it.season) || 1,
+            episode: Number(it.episode) || 1,
+          })),
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setFeedback({ type: 'error', text: json.error || 'Errore durante la generazione batch' });
+      } else {
+        const failedSet = new Set((json.failedItems || []).map((f) => f.videoPath));
+        const generatedSet = new Set(
+          targetItems.map((it) => it.videoPath).filter((vp) => !failedSet.has(vp))
+        );
+        setFeedback({
+          type: json.failedItems?.length ? 'error' : 'success',
+          text:
+            json.failedItems?.length > 0
+              ? `${json.message} (${json.failedItems.length} errori)`
+              : json.message,
+        });
+        setData((prev) => {
+          const remaining = prev.items.filter((x) => !generatedSet.has(x.videoPath));
+          return {
+            ...prev,
+            total: remaining.length,
+            missingNfoCount: remaining.filter((x) => x.status === 'missing_nfo').length,
+            missingArchosCount: remaining.filter((x) => x.status === 'missing_archos').length,
+            incompleteCount: remaining.filter((x) => x.status === 'incomplete_nfo').length,
+            items: remaining,
+          };
+        });
+        setBatchGroup(null);
+        setBatchItems([]);
+        if (onCatalogUpdated) onCatalogUpdated();
+      }
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.message });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleGenerateFromTmdb = async (tmdbId, targetItem = activeItem, overrides = {}) => {
     if (!targetItem || saving) return;
+    const effectiveType = overrides.type ?? mediaType;
+    const effectiveSeason = Number(overrides.season ?? seasonNum) || 1;
+    const effectiveEpisode = Number(overrides.episode ?? episodeNum) || 1;
+
     setSaving(true);
     setFeedback(null);
     try {
@@ -171,10 +254,10 @@ export default function UnmatchedMediaModal({ onClose, onCatalogUpdated }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           videoPath: targetItem.videoPath,
-          type: mediaType,
+          type: effectiveType,
           tmdbId: String(tmdbId),
-          season: Number(seasonNum) || 1,
-          episode: Number(episodeNum) || 1,
+          season: effectiveSeason,
+          episode: effectiveEpisode,
         }),
       });
       const json = await res.json();
@@ -183,11 +266,17 @@ export default function UnmatchedMediaModal({ onClose, onCatalogUpdated }) {
       } else {
         setFeedback({ type: 'success', text: json.message });
         // Rimuovi l'elemento appena processato dalla lista
-        setData((prev) => ({
-          ...prev,
-          total: Math.max(0, prev.total - 1),
-          items: prev.items.filter((x) => x.videoPath !== targetItem.videoPath),
-        }));
+        setData((prev) => {
+          const remaining = prev.items.filter((x) => x.videoPath !== targetItem.videoPath);
+          return {
+            ...prev,
+            total: remaining.length,
+            missingNfoCount: remaining.filter((x) => x.status === 'missing_nfo').length,
+            missingArchosCount: remaining.filter((x) => x.status === 'missing_archos').length,
+            incompleteCount: remaining.filter((x) => x.status === 'incomplete_nfo').length,
+            items: remaining,
+          };
+        });
         setActiveItem(null);
         if (onCatalogUpdated) onCatalogUpdated();
       }
@@ -266,6 +355,36 @@ export default function UnmatchedMediaModal({ onClose, onCatalogUpdated }) {
     if (filterTab === 'incomplete_nfo') return item.status === 'incomplete_nfo';
     return true;
   });
+
+  // Raggruppa per cartella serie gli episodi non ancora associati (2+ episodi nella stessa serie)
+  const seriesBatchGroups = React.useMemo(() => {
+    const map = new Map();
+    for (const item of filteredItems) {
+      if (item.detectedType !== 'episode') continue;
+      const folder = item.seriesFolder || item.dirPath;
+      if (!folder) continue;
+      const key = folder.toLowerCase();
+      if (!map.has(key)) {
+        map.set(key, {
+          key,
+          folderPath: folder,
+          title: item.matchedShow?.title || item.parsedTitle || folder,
+          year: item.matchedShow?.year || item.parsedYear || null,
+          matchedShow: item.matchedShow || null,
+          items: [],
+        });
+      }
+      const g = map.get(key);
+      g.items.push(item);
+      if (!g.matchedShow?.tmdbId && item.matchedShow?.tmdbId) {
+        g.matchedShow = item.matchedShow;
+        g.title = item.matchedShow.title;
+      }
+    }
+    return Array.from(map.values())
+      .filter((g) => g.items.length >= 2)
+      .sort((a, b) => a.title.localeCompare(b.title, 'it'));
+  }, [filteredItems]);
 
   return (
     <div
@@ -413,7 +532,7 @@ export default function UnmatchedMediaModal({ onClose, onCatalogUpdated }) {
                 Scansione dei file video privi di <code>.archos.nfo</code> sul NAS...
               </p>
             </div>
-          ) : !activeItem ? (
+          ) : !activeItem && !batchGroup ? (
             /* List of Unmatched Videos */
             filteredItems.length === 0 ? (
               <div className="py-16 text-center space-y-2">
@@ -426,105 +545,364 @@ export default function UnmatchedMediaModal({ onClose, onCatalogUpdated }) {
                 </p>
               </div>
             ) : (
-              <div className="space-y-2.5">
-                {filteredItems.map((item) => {
-                  const isEp = item.detectedType === 'episode';
-                  return (
-                    <div
-                      key={item.videoPath}
-                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-xl bg-slate-950/80 border border-slate-800 hover:border-amber-500/40 transition-all"
-                    >
-                      <div className="min-w-0 space-y-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span
-                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
-                              isEp
-                                ? 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/30'
-                                : 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
-                            }`}
-                          >
-                            {isEp ? (
-                              <>
-                                <Tv className="w-3 h-3" />
-                                Episodio S{String(item.season ?? 1).padStart(2, '0')}E
-                                {String(item.episode ?? 1).padStart(2, '0')}
-                              </>
-                            ) : (
-                              <>
-                                <Film className="w-3 h-3" />
-                                Film
-                              </>
+              <div className="space-y-4">
+                {/* Batch Series Groups (2+ episodes in same series folder) */}
+                {seriesBatchGroups.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-indigo-300 flex items-center gap-1.5">
+                      <Layers className="w-3.5 h-3.5 text-indigo-400" />
+                      Serie TV raggruppate per generazione rapida ({seriesBatchGroups.length})
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                      {seriesBatchGroups.map((group) => (
+                        <div
+                          key={group.key}
+                          className="p-3 rounded-xl bg-indigo-950/35 border border-indigo-500/30 flex flex-col justify-between gap-2.5"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-bold text-sm text-white truncate">
+                                {group.title}
+                              </span>
+                              <span className="px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300 text-[11px] font-bold shrink-0">
+                                {group.items.length} episodi
+                              </span>
+                            </div>
+                            <div className="text-[11px] font-mono text-slate-400 truncate mt-0.5">
+                              {group.folderPath}
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-end gap-2">
+                            {group.matchedShow?.tmdbId && data.tmdbConfigured && (
+                              <button
+                                type="button"
+                                disabled={saving}
+                                onClick={() =>
+                                  handleGenerateBatchFromTmdb(
+                                    group.matchedShow.tmdbId,
+                                    group.items.map((it) => ({
+                                      videoPath: it.videoPath,
+                                      season: it.season ?? 1,
+                                      episode: it.episode ?? 1,
+                                    }))
+                                  )
+                                }
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
+                              >
+                                <Wand2 className="w-3.5 h-3.5" />
+                                {saving ? 'Generazione...' : 'Auto-Genera tutti'}
+                              </button>
                             )}
-                          </span>
+                            <button
+                              type="button"
+                              onClick={() => openBatchGroup(group)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition-colors cursor-pointer"
+                            >
+                              <Layers className="w-3.5 h-3.5" />
+                              Genera tutta la serie ({group.items.length} ep.)
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
-                          <span className="font-bold text-sm text-white">
-                            {item.parsedTitle}
-                          </span>
+                <div className="space-y-2.5">
+                  {filteredItems.map((item) => {
+                    const isEp = item.detectedType === 'episode';
+                    return (
+                      <div
+                        key={item.videoPath}
+                        className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-xl bg-slate-950/80 border border-slate-800 hover:border-amber-500/40 transition-all"
+                      >
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                                isEp
+                                  ? 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/30'
+                                  : 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+                              }`}
+                            >
+                              {isEp ? (
+                                <>
+                                  <Tv className="w-3 h-3" />
+                                  Episodio S{String(item.season ?? 1).padStart(2, '0')}E
+                                  {String(item.episode ?? 1).padStart(2, '0')}
+                                </>
+                              ) : (
+                                <>
+                                  <Film className="w-3 h-3" />
+                                  Film
+                                </>
+                              )}
+                            </span>
 
-                          {item.parsedYear && (
-                            <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-300 text-xs">
-                              {item.parsedYear}
+                            <span className="font-bold text-sm text-white">
+                              {item.parsedTitle}
                             </span>
-                          )}
 
-                          {item.sizeBytes && (
-                            <span className="text-xs font-mono text-emerald-400">
-                              {formatBytes(item.sizeBytes)}
-                            </span>
-                          )}
+                            {item.parsedYear && (
+                              <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-300 text-xs">
+                                {item.parsedYear}
+                              </span>
+                            )}
 
-                          {item.status === 'missing_archos' && (
-                            <span className="px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30 text-[10px] font-medium">
-                              Ha già .nfo standard (convertibile in 1 click)
-                            </span>
-                          )}
-                          {item.status === 'incomplete_nfo' && (
-                            <span className="px-2 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/30 text-[10px] font-medium">
-                              .archos.nfo senza trama/ID (da completare)
-                            </span>
-                          )}
+                            {item.sizeBytes && (
+                              <span className="text-xs font-mono text-emerald-400">
+                                {formatBytes(item.sizeBytes)}
+                              </span>
+                            )}
+
+                            {item.status === 'missing_archos' && (
+                              <span className="px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30 text-[10px] font-medium">
+                                Ha già .nfo standard (convertibile in 1 click)
+                              </span>
+                            )}
+                            {item.status === 'incomplete_nfo' && (
+                              <span className="px-2 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/30 text-[10px] font-medium">
+                                .archos.nfo senza trama/ID (da completare)
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-1.5 text-[11px] text-slate-400 font-mono break-all">
+                            <FileVideo className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                            <span>{item.videoPath}</span>
+                          </div>
                         </div>
 
-                        <div className="flex items-center gap-1.5 text-[11px] text-slate-400 font-mono break-all">
-                          <FileVideo className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                          <span>{item.videoPath}</span>
-                        </div>
-                      </div>
+                        <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+                          {/* Se appartiene a una serie già dotata di tmdbId e TMDb è configurato, bottone rapido 1-click */}
+                          {isEp && item.matchedShow?.tmdbId && data.tmdbConfigured && (
+                            <button
+                              type="button"
+                              disabled={saving}
+                              onClick={() => {
+                                setMediaType('episode');
+                                setSeasonNum(item.season ?? 1);
+                                setEpisodeNum(item.episode ?? 1);
+                                handleGenerateFromTmdb(item.matchedShow.tmdbId, item, {
+                                  type: 'episode',
+                                  season: item.season ?? 1,
+                                  episode: item.episode ?? 1,
+                                });
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition-colors cursor-pointer"
+                              title={`Genera automaticamente come episodio di ${item.matchedShow.title}`}
+                            >
+                              <Wand2 className="w-3.5 h-3.5" />
+                              Auto-Genera ({item.matchedShow.title})
+                            </button>
+                          )}
 
-                      <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
-                        {/* Se appartiene a una serie già dotata di tmdbId e TMDb è configurato, bottone rapido 1-click */}
-                        {isEp && item.matchedShow?.tmdbId && data.tmdbConfigured && (
                           <button
                             type="button"
-                            disabled={saving}
-                            onClick={() => {
-                              setMediaType('episode');
-                              setSeasonNum(item.season ?? 1);
-                              setEpisodeNum(item.episode ?? 1);
-                              handleGenerateFromTmdb(item.matchedShow.tmdbId, item);
-                            }}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition-colors cursor-pointer"
-                            title={`Genera automaticamente come episodio di ${item.matchedShow.title}`}
+                            onClick={() => selectUnmatchedItem(item)}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs transition-colors cursor-pointer"
                           >
-                            <Wand2 className="w-3.5 h-3.5" />
-                            Auto-Genera ({item.matchedShow.title})
+                            <Sparkles className="w-3.5 h-3.5" />
+                            Crea .archos.nfo
                           </button>
-                        )}
-
-                        <button
-                          type="button"
-                          onClick={() => selectUnmatchedItem(item)}
-                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs transition-colors cursor-pointer"
-                        >
-                          <Sparkles className="w-3.5 h-3.5" />
-                          Crea .archos.nfo
-                        </button>
+                        </div>
                       </div>
-                    </div>
-                  );
-                })}
+                    );
+                  })}
+                </div>
               </div>
             )
+          ) : batchGroup ? (
+            /* Batch Series Matching & Generation View */
+            <div className="space-y-5">
+              <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBatchGroup(null);
+                    setBatchItems([]);
+                  }}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-400 hover:text-amber-300 cursor-pointer"
+                >
+                  <ArrowLeft className="w-4 h-4" />
+                  Torna alla lista dei file senza NFO
+                </button>
+                <span className="text-xs font-bold text-indigo-300">
+                  Generazione Batch: {batchItems.length} episodi
+                </span>
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 space-y-1">
+                <div className="text-[11px] text-slate-400 font-semibold uppercase">
+                  Cartella Serie TV
+                </div>
+                <div className="font-mono text-xs text-white break-all">
+                  {batchGroup.folderPath}
+                </div>
+              </div>
+
+              {/* Editable Episodes Table */}
+              <div className="rounded-xl bg-slate-950 border border-slate-800 overflow-hidden">
+                <div className="px-3.5 py-2 bg-slate-900/80 border-b border-slate-800 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  Episodi rilevati (verifica Stagione / Episodio prima di associare)
+                </div>
+                <div className="max-h-52 overflow-y-auto divide-y divide-slate-800/70">
+                  {batchItems.map((ep, idx) => (
+                    <div
+                      key={ep.videoPath}
+                      className="px-3.5 py-2 flex items-center justify-between gap-3 text-xs"
+                    >
+                      <span className="font-mono text-slate-200 truncate flex-1">
+                        {ep.fileName}
+                      </span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <label className="inline-flex items-center gap-1 text-slate-400">
+                          S
+                          <input
+                            type="number"
+                            min="0"
+                            value={ep.season}
+                            onChange={(e) => {
+                              const val = parseInt(e.target.value, 10);
+                              setBatchItems((prev) =>
+                                prev.map((x, i) =>
+                                  i === idx ? { ...x, season: Number.isFinite(val) ? val : 0 } : x
+                                )
+                              );
+                            }}
+                            className="w-12 px-1.5 py-1 bg-slate-900 border border-slate-700 rounded text-white text-center font-mono"
+                          />
+                        </label>
+                        <label className="inline-flex items-center gap-1 text-slate-400">
+                          E
+                          <input
+                            type="number"
+                            min="1"
+                            value={ep.episode}
+                            onChange={(e) => {
+                              const val = parseInt(e.target.value, 10);
+                              setBatchItems((prev) =>
+                                prev.map((x, i) =>
+                                  i === idx ? { ...x, episode: Number.isFinite(val) ? val : 1 } : x
+                                )
+                              );
+                            }}
+                            className="w-12 px-1.5 py-1 bg-slate-900 border border-slate-700 rounded text-white text-center font-mono"
+                          />
+                        </label>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Search TMDb for TV Show */}
+              <form
+                onSubmit={handleSearchTmdb}
+                className="p-4 rounded-xl bg-slate-950/70 border border-slate-800 space-y-3"
+              >
+                <span className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
+                  <Search className="w-3.5 h-3.5 text-indigo-400" />
+                  Cerca la Serie TV su TMDb (Italiano)
+                </span>
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                  <div className="sm:col-span-7">
+                    <input
+                      type="text"
+                      value={searchTitle}
+                      onChange={(e) => setSearchTitle(e.target.value)}
+                      placeholder="Titolo Serie TV..."
+                      className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-sm text-white focus:outline-none focus:border-indigo-500"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <input
+                      type="number"
+                      value={searchYear}
+                      onChange={(e) => setSearchYear(e.target.value)}
+                      placeholder="Anno"
+                      className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-sm text-white focus:outline-none focus:border-indigo-500"
+                    />
+                  </div>
+                  <div className="sm:col-span-3">
+                    <button
+                      type="submit"
+                      disabled={searchingTmdb}
+                      className="w-full py-2 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      <Search className="w-3.5 h-3.5" />
+                      {searchingTmdb ? 'Ricerca...' : 'Cerca Serie su TMDb'}
+                    </button>
+                  </div>
+                </div>
+                {tmdbError && <p className="text-xs text-rose-300 pt-1">{tmdbError}</p>}
+              </form>
+
+              {tmdbResults.length > 0 && (
+                <div className="space-y-2.5">
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                    Risultati TMDb ({tmdbResults.length}) — Seleziona per generare tutti i {batchItems.length} episodi
+                  </h4>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {tmdbResults.map((r) => (
+                      <div
+                        key={r.tmdbId}
+                        className="flex gap-3.5 p-3 rounded-xl bg-slate-950 border border-slate-800 hover:border-indigo-500/40"
+                      >
+                        <div className="w-16 h-24 rounded-lg bg-slate-900 overflow-hidden shrink-0 border border-slate-800">
+                          {r.posterUrl ? (
+                            <img
+                              src={r.posterUrl}
+                              alt={r.title}
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <div className="w-full h-full flex items-center justify-center text-slate-700">
+                              <Tv className="w-6 h-6" />
+                            </div>
+                          )}
+                        </div>
+                        <div className="flex-1 min-w-0 flex flex-col justify-between">
+                          <div>
+                            <div className="flex items-center justify-between gap-2">
+                              <h5 className="font-bold text-sm text-white truncate">{r.title}</h5>
+                              {r.rating && (
+                                <span className="inline-flex items-center gap-1 text-xs font-bold text-amber-400 shrink-0">
+                                  <Star className="w-3 h-3 fill-amber-400" />
+                                  {r.rating}
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-slate-400">
+                              {r.year || '—'} • TMDb ID: {r.tmdbId}
+                            </div>
+                            {r.overview && (
+                              <p className="text-xs text-slate-300 line-clamp-2 mt-1">
+                                {r.overview}
+                              </p>
+                            )}
+                          </div>
+                          <div className="mt-2 pt-2 border-t border-slate-800/80 flex items-center justify-end">
+                            <button
+                              type="button"
+                              disabled={saving}
+                              onClick={() => handleGenerateBatchFromTmdb(r.tmdbId)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs transition-colors cursor-pointer disabled:opacity-50"
+                            >
+                              <Sparkles className="w-3.5 h-3.5" />
+                              {saving
+                                ? 'Generazione in corso...'
+                                : `Genera ${batchItems.length} episodi`}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
           ) : (
             /* Active Item Matching & Generation View */
             <div className="space-y-5">

@@ -3,15 +3,24 @@ import cors from 'cors';
 import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
 import path from 'node:path';
-import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { scanNasDirectory } from './scanner.js';
-import { fixSeriesInLibrary, resolveSeriesRootFolder } from './seriesFixer.js';
+import { fixSeriesInLibrary } from './seriesFixer.js';
+import {
+  VIDEO_EXTENSIONS,
+  IGNORED_DIRS,
+  makeId,
+  resolveSeriesRootFolder,
+  extractSeasonEpisodeFromPath,
+  normalizeSeriesTitle,
+} from './mediaUtils.js';
 import {
   getTmdbCredentials,
   scanUnmatchedVideos,
   searchTmdb,
   fetchTmdbFullDetails,
+  fetchTmdbShowDetails,
+  fetchTmdbEpisodeDetails,
   writeNovaFilesToNas,
 } from './novaGenerator.js';
 
@@ -115,8 +124,8 @@ async function ensureFileTimestamps(items) {
       batch.map(async (item) => {
         let maxTs = 0;
         const candidates = [];
-        if (item.videoPath) candidates.push(item.videoPath);
-        if (item.nfoPath) candidates.push(item.nfoPath);
+        if (item.videoPath) candidates.push(toRuntimeNasPath(item.videoPath));
+        if (item.nfoPath) candidates.push(toRuntimeNasPath(item.nfoPath));
         if (item.type === 'tvshow' && Array.isArray(item.episodes)) {
           // Prendi gli ultimi episodi e il primo per rilevare la data di inserimento più recente
           const sampleEps = [
@@ -124,12 +133,12 @@ async function ensureFileTimestamps(items) {
             ...item.episodes.slice(0, 2),
           ];
           for (const ep of sampleEps) {
-            if (ep.videoPath) candidates.push(ep.videoPath);
-            else if (ep.nfoPath) candidates.push(ep.nfoPath);
+            if (ep.videoPath) candidates.push(toRuntimeNasPath(ep.videoPath));
+            else if (ep.nfoPath) candidates.push(toRuntimeNasPath(ep.nfoPath));
           }
         }
         if (candidates.length === 0 && item.folderPath) {
-          candidates.push(item.folderPath);
+          candidates.push(toRuntimeNasPath(item.folderPath));
         }
 
         for (const p of candidates) {
@@ -241,10 +250,17 @@ app.post('/api/fix-series', async (_req, res) => {
     const { library: fixedLibrary, report } = await fixSeriesInLibrary(library);
     library = fixedLibrary;
     await saveCache(library);
+    const parts = [];
+    if (report.totalMergedCards > 0) {
+      parts.push(`Unificate ${report.totalMergedCards} card duplicate`);
+    }
+    if (report.removedMovieConflictsCount > 0) {
+      parts.push(`rimossi ${report.removedMovieConflictsCount} conflitti/movie.nfo nelle serie`);
+    }
     res.json({
       message:
-        report.totalMergedCards > 0
-          ? `Unificate ${report.totalMergedCards} card duplicate (${report.mergedTitles.length} titoli consolidati).`
+        parts.length > 0
+          ? `${parts.join(' e ')} (${report.mergedTitles.length} titoli consolidati).`
           : 'Tutte le serie risultano già correttamente unificate.',
       report,
       stats: library.stats,
@@ -465,39 +481,11 @@ app.get('/api/media', (req, res) => {
   });
 });
 
-const VIDEO_EXTENSIONS = new Set([
-  '.mkv',
-  '.mp4',
-  '.avi',
-  '.m4v',
-  '.mov',
-  '.wmv',
-  '.ts',
-  '.m2ts',
-  '.iso',
-  '.webm',
-  '.mpg',
-  '.mpeg',
-  '.flv',
-  '.divx',
-]);
-
-const IGNORED_SUBDIRS = new Set([
-  'subs',
-  'subtitles',
-  'featurettes',
-  'extras',
-  'sample',
-  'samples',
-  'novels',
-  'books',
-  'ost',
-  'soundtrack',
-]);
-
-async function collectVideoFilesInFolder(rootFolder, isRootNasDir = false, maxDepth = 3) {
+async function collectVideoFilesInFolder(rootFolder, isRootNasDir = false, maxDepth = 6) {
   const results = [];
-  if (isRootNasDir) return results;
+  if (isRootNasDir || !rootFolder) return results;
+
+  const runtimeRootFolder = toRuntimeNasPath(rootFolder);
 
   async function walk(dir, depth) {
     if (depth > maxDepth) return;
@@ -510,11 +498,13 @@ async function collectVideoFilesInFolder(rootFolder, isRootNasDir = false, maxDe
     for (const entry of entries) {
       const fullPath = path.join(dir, entry.name);
       if (entry.isDirectory()) {
-        if (!IGNORED_SUBDIRS.has(entry.name.toLowerCase()) && !entry.name.startsWith('.')) {
+        if (!IGNORED_DIRS.has(entry.name.toLowerCase()) && !entry.name.startsWith('.')) {
           await walk(fullPath, depth + 1);
         }
       } else if (entry.isFile()) {
-        const ext = path.extname(entry.name).toLowerCase();
+        const lower = entry.name.toLowerCase();
+        if (lower.startsWith('.')) continue;
+        const ext = path.extname(lower);
         if (VIDEO_EXTENSIONS.has(ext)) {
           let sizeBytes = null;
           try {
@@ -535,7 +525,7 @@ async function collectVideoFilesInFolder(rootFolder, isRootNasDir = false, maxDe
     }
   }
 
-  await walk(rootFolder, 0);
+  await walk(runtimeRootFolder, 0);
   results.sort((a, b) => a.fullPath.localeCompare(b.fullPath, 'it', { numeric: true }));
   return results;
 }
@@ -548,32 +538,38 @@ app.get('/api/media/:id', async (req, res) => {
   }
 
   const enriched = enrichImageUrls(item);
+  const runtimeFolderPath = toRuntimeNasPath(item.folderPath || '');
   const isRootNasDir =
-    path.resolve(item.folderPath || '') === path.resolve(NAS_ROOT);
+    path.resolve(runtimeFolderPath || '') === path.resolve(NAS_ROOT);
 
   let videoFiles = [];
   if (item.type === 'movie') {
-    if (item.videoPath) {
+    const candidateMoviePaths = Array.from(
+      new Set([
+        ...(item.videoPaths || []),
+        ...(item.videoPath ? [item.videoPath] : []),
+      ])
+    );
+    for (const vp of candidateMoviePaths) {
+      const runtimeVp = toRuntimeNasPath(vp);
       let sizeBytes = null;
       try {
-        const st = await fs.stat(item.videoPath);
+        const st = await fs.stat(runtimeVp);
         sizeBytes = st.size;
       } catch {
         // ignore
       }
       videoFiles.push({
-        name: item.videoFileName || path.basename(item.videoPath),
-        fullPath: item.videoPath,
-        folderPath: path.dirname(item.videoPath),
-        format:
-          item.videoFormat ||
-          path.extname(item.videoPath).slice(1).toUpperCase(),
+        name: path.basename(runtimeVp),
+        fullPath: runtimeVp,
+        folderPath: path.dirname(runtimeVp),
+        format: path.extname(runtimeVp).slice(1).toUpperCase(),
         sizeBytes,
       });
     }
     // Se il film è in una sua sottocartella dedicata, controlla anche eventuali altri file video (es. CD1/CD2 o più versioni)
-    if (!isRootNasDir && item.folderPath) {
-      const folderVideos = await collectVideoFilesInFolder(item.folderPath, false, 2);
+    if (!isRootNasDir && runtimeFolderPath) {
+      const folderVideos = await collectVideoFilesInFolder(runtimeFolderPath, false, 3);
       for (const fv of folderVideos) {
         if (!videoFiles.some((v) => v.fullPath.toLowerCase() === fv.fullPath.toLowerCase())) {
           videoFiles.push(fv);
@@ -589,9 +585,9 @@ app.get('/api/media/:id', async (req, res) => {
     // Raccogli tutti i file video da tutte le cartelle associate alla serie e dagli episodi
     const candidateFolders = Array.from(
       new Set([
-        ...(item.folderPaths || []),
-        ...(item.folderPath ? [item.folderPath] : []),
-      ])
+        ...(item.folderPaths || []).map(toRuntimeNasPath),
+        ...(runtimeFolderPath ? [runtimeFolderPath] : []),
+      ].filter(Boolean))
     );
 
     const seenVideoPaths = new Set();
@@ -600,7 +596,7 @@ app.get('/api/media/:id', async (req, res) => {
     for (const folder of candidateFolders) {
       const isRoot = path.resolve(folder) === path.resolve(NAS_ROOT);
       if (isRoot) continue;
-      const vids = await collectVideoFilesInFolder(folder, false, 3);
+      const vids = await collectVideoFilesInFolder(folder, false, 6);
       for (const v of vids) {
         const key = v.fullPath.toLowerCase();
         if (!seenVideoPaths.has(key)) {
@@ -612,22 +608,25 @@ app.get('/api/media/:id', async (req, res) => {
 
     // Includi anche eventuali episodi i cui file si trovano nella root del NAS
     for (const ep of enriched.episodes || []) {
-      if (ep.videoPath && !seenVideoPaths.has(ep.videoPath.toLowerCase())) {
-        let sizeBytes = null;
-        try {
-          const st = await fs.stat(ep.videoPath);
-          sizeBytes = st.size;
-        } catch {
-          // ignore
+      if (ep.videoPath) {
+        const runtimeEpVideo = toRuntimeNasPath(ep.videoPath);
+        if (!seenVideoPaths.has(runtimeEpVideo.toLowerCase())) {
+          let sizeBytes = null;
+          try {
+            const st = await fs.stat(runtimeEpVideo);
+            sizeBytes = st.size;
+          } catch {
+            // ignore
+          }
+          seenVideoPaths.add(runtimeEpVideo.toLowerCase());
+          folderVideos.push({
+            name: ep.videoFileName || path.basename(runtimeEpVideo),
+            fullPath: runtimeEpVideo,
+            folderPath: path.dirname(runtimeEpVideo),
+            format: path.extname(runtimeEpVideo).slice(1).toUpperCase(),
+            sizeBytes,
+          });
         }
-        seenVideoPaths.add(ep.videoPath.toLowerCase());
-        folderVideos.push({
-          name: ep.videoFileName || path.basename(ep.videoPath),
-          fullPath: ep.videoPath,
-          folderPath: path.dirname(ep.videoPath),
-          format: path.extname(ep.videoPath).slice(1).toUpperCase(),
-          sizeBytes,
-        });
       }
     }
 
@@ -639,7 +638,7 @@ app.get('/api/media/:id', async (req, res) => {
       enriched.episodes = enriched.episodes.map((ep) => ({
         ...ep,
         sizeBytes: ep.videoPath
-          ? sizeByPath.get(ep.videoPath.toLowerCase()) ?? null
+          ? sizeByPath.get(toRuntimeNasPath(ep.videoPath).toLowerCase()) ?? null
           : null,
       }));
     }
@@ -664,7 +663,8 @@ app.get('/api/media/:id', async (req, res) => {
 
 function isSafeNasPath(targetPath) {
   if (!targetPath || typeof targetPath !== 'string') return false;
-  const normTarget = path.resolve(targetPath).toLowerCase();
+  const runtimeTarget = toRuntimeNasPath(targetPath);
+  const normTarget = path.resolve(runtimeTarget).toLowerCase();
   const normRoot = path.resolve(NAS_ROOT).toLowerCase();
   return normTarget.startsWith(normRoot + path.sep) && normTarget !== normRoot;
 }
@@ -679,39 +679,53 @@ function extractFileStem(filePath) {
 }
 
 async function deleteFileIfSafe(filePath, deletedList) {
-  if (!filePath || !isSafeNasPath(filePath)) return;
+  if (!filePath) return;
+  const runtimePath = toRuntimeNasPath(filePath);
+  if (!isSafeNasPath(runtimePath)) return;
   try {
-    await fs.unlink(filePath);
-    deletedList.push(filePath);
+    await fs.unlink(runtimePath);
+    deletedList.push(runtimePath);
   } catch {
     // file già rimosso o non accessibile
   }
 }
 
+const COMPANION_SUBTITLE_RE =
+  /^(?:\.[a-z]{2,3}(?:-[a-z]{2})?)?(?:\.forced)?\.(?:srt|sub|idx|ass|ssa|vtt)$/i;
+const COMPANION_EXACT_EXTS = new Set([
+  '.nfo',
+  '.archos.nfo',
+  '.jpg',
+  '.jpeg',
+  '.png',
+  '.webp',
+  '.archos.jpg',
+]);
+
 async function deleteCompanionFiles(dirPath, stem, deletedList) {
-  if (!dirPath || !stem || !isSafeNasPath(path.join(dirPath, 'dummy'))) return;
+  if (!dirPath || !stem) return;
+  const runtimeDir = toRuntimeNasPath(dirPath);
+  if (!isSafeNasPath(path.join(runtimeDir, 'dummy'))) return;
   const stemLower = stem.toLowerCase();
   try {
-    const entries = await fs.readdir(dirPath, { withFileTypes: true });
+    const entries = await fs.readdir(runtimeDir, { withFileTypes: true });
     for (const entry of entries) {
       if (!entry.isFile()) continue;
       const nameLower = entry.name.toLowerCase();
-      if (
-        nameLower === `${stemLower}.nfo` ||
-        nameLower === `${stemLower}.archos.nfo` ||
-        nameLower.startsWith(`${stemLower}-poster`) ||
-        nameLower.startsWith(`${stemLower}-fanart`) ||
-        nameLower.startsWith(`${stemLower}-backdrop`) ||
-        nameLower.startsWith(`${stemLower}-landscape`) ||
-        nameLower.startsWith(`${stemLower}-logo`) ||
-        nameLower.startsWith(`${stemLower}-thumb`) ||
-        nameLower === `${stemLower}.srt` ||
-        nameLower === `${stemLower}.sub` ||
-        nameLower === `${stemLower}.idx` ||
-        nameLower === `${stemLower}.ass` ||
-        nameLower.startsWith(`${stemLower}.`)
-      ) {
-        const full = path.join(dirPath, entry.name);
+      if (!nameLower.startsWith(stemLower)) continue;
+      const suffix = nameLower.slice(stemLower.length);
+      const isArtwork =
+        suffix.startsWith('-poster') ||
+        suffix.startsWith('-fanart') ||
+        suffix.startsWith('-backdrop') ||
+        suffix.startsWith('-landscape') ||
+        suffix.startsWith('-logo') ||
+        suffix.startsWith('-thumb');
+      const isExactCompanion = COMPANION_EXACT_EXTS.has(suffix);
+      const isSubtitle = COMPANION_SUBTITLE_RE.test(suffix);
+
+      if (isArtwork || isExactCompanion || isSubtitle) {
+        const full = path.join(runtimeDir, entry.name);
         await deleteFileIfSafe(full, deletedList);
       }
     }
@@ -721,9 +735,11 @@ async function deleteCompanionFiles(dirPath, stem, deletedList) {
 }
 
 async function removeDirIfNoVideosRemain(dirPath, deletedList) {
-  if (!dirPath || !isSafeNasPath(dirPath)) return;
+  if (!dirPath) return;
+  const runtimeDir = toRuntimeNasPath(dirPath);
+  if (!isSafeNasPath(runtimeDir)) return;
   // Non rimuovere mai cartelle di primo livello condivise come CD o Scifi
-  const rel = path.relative(NAS_ROOT, dirPath);
+  const rel = path.relative(NAS_ROOT, runtimeDir);
   const parts = rel.split(path.sep).filter(Boolean);
   if (parts.length === 1 && ['cd', 'scifi'].includes(parts[0].toLowerCase())) {
     return;
@@ -732,11 +748,11 @@ async function removeDirIfNoVideosRemain(dirPath, deletedList) {
     return;
   }
 
-  const remainingVideos = await collectVideoFilesInFolder(dirPath, false, 3);
+  const remainingVideos = await collectVideoFilesInFolder(runtimeDir, false, 6);
   if (remainingVideos.length === 0) {
     try {
-      await fs.rm(dirPath, { recursive: true, force: true });
-      deletedList.push(dirPath);
+      await fs.rm(runtimeDir, { recursive: true, force: true });
+      deletedList.push(runtimeDir);
     } catch {
       // ignore
     }
@@ -1013,6 +1029,268 @@ app.get('/api/tmdb/details', async (req, res) => {
   }
 });
 
+async function upsertGeneratedMediaIntoLibrary({
+  resolvedVideoPath,
+  type,
+  movieMeta,
+  showMeta,
+  episodeMeta,
+  writeResult,
+}) {
+  let fileTimestampMs = Date.now();
+  try {
+    const st = await fs.stat(resolvedVideoPath);
+    fileTimestampMs = Math.round(st.mtimeMs || st.birthtimeMs || Date.now());
+  } catch {
+    // ignore
+  }
+  const fileDate = new Date(fileTimestampMs).toISOString();
+  const dirPath = path.dirname(resolvedVideoPath);
+  const ext = path.extname(resolvedVideoPath);
+  const resolvedVideoLower = path.resolve(resolvedVideoPath).toLowerCase();
+
+  if (type === 'movie' && movieMeta) {
+    // Rimuovi eventuali episodi esistenti che puntano allo stesso file video
+    for (let i = library.items.length - 1; i >= 0; i--) {
+      const it = library.items[i];
+      if (it.type !== 'tvshow' || !Array.isArray(it.episodes)) continue;
+      const before = it.episodes.length;
+      it.episodes = it.episodes.filter(
+        (e) => !e.videoPath || path.resolve(toRuntimeNasPath(e.videoPath)).toLowerCase() !== resolvedVideoLower
+      );
+      if (it.episodes.length !== before) {
+        if (it.episodes.length === 0) {
+          library.items.splice(i, 1);
+        } else {
+          const seasonsSet = new Set(it.episodes.map((e) => e.season).filter((s) => s > 0));
+          it.seasonCount = seasonsSet.size || 1;
+          it.episodeCount = it.episodes.length;
+        }
+      }
+    }
+
+    const newMovieId = makeId(`movie::${writeResult.nfoPath}`);
+
+    const newMovieEntry = {
+      id: newMovieId,
+      type: 'movie',
+      title: movieMeta.title,
+      originalTitle: movieMeta.originalTitle || '',
+      tagline: '',
+      overview: movieMeta.outline || movieMeta.overview || '',
+      rating: movieMeta.rating ? Number(movieMeta.rating) : null,
+      criticRating: null,
+      year: movieMeta.year ? Number(movieMeta.year) : null,
+      premiered: '',
+      runtime: movieMeta.runtime ? Number(movieMeta.runtime) : null,
+      mpaa: movieMeta.mpaa || '',
+      imdbId: movieMeta.imdbId || '',
+      tmdbId: movieMeta.tmdbId || '',
+      directors: movieMeta.directors || [],
+      writers: movieMeta.writers || [],
+      genres: movieMeta.genres || [],
+      studios: movieMeta.studios || [],
+      countries: [],
+      tags: [],
+      actors: movieMeta.actors || [],
+      trailers: [],
+      posterPath:
+        writeResult.posterPath && fsSync.existsSync(writeResult.posterPath)
+          ? writeResult.posterPath
+          : '',
+      fanartPath:
+        writeResult.fanartPath && fsSync.existsSync(writeResult.fanartPath)
+          ? writeResult.fanartPath
+          : '',
+      logoPath: '',
+      remotePoster: movieMeta.posterUrl || movieMeta.posters?.[0] || '',
+      remoteFanart: movieMeta.backdropUrl || movieMeta.backdrops?.[0] || '',
+      folderPath: dirPath,
+      nfoPath: writeResult.nfoPath,
+      hasArchosNfo: true,
+      videoPath: resolvedVideoPath,
+      videoPaths: [resolvedVideoPath],
+      videoFileName: path.basename(resolvedVideoPath),
+      videoFormat: ext.slice(1).toUpperCase(),
+      dateAdded: fileDate,
+      fileTimestampMs,
+      fileDate,
+    };
+
+    const existingIdx = library.items.findIndex(
+      (x) =>
+        x.type === 'movie' &&
+        (x.id === newMovieId ||
+          (x.videoPath &&
+            path.resolve(toRuntimeNasPath(x.videoPath)).toLowerCase() === resolvedVideoLower))
+    );
+    if (existingIdx !== -1) {
+      library.items[existingIdx] = newMovieEntry;
+    } else {
+      library.items.push(newMovieEntry);
+    }
+    return newMovieEntry;
+  }
+
+  if (type === 'episode' && episodeMeta) {
+    const seriesRoot = resolveSeriesRootFolder(NAS_ROOT, dirPath);
+    const normRootLower = path.resolve(NAS_ROOT).toLowerCase();
+    const seriesRootLower = path.resolve(seriesRoot).toLowerCase();
+    const isRootDir = seriesRootLower === normRootLower;
+
+    // Rimuovi eventuali schede Film esistenti sullo stesso file video (o nella stessa cartella serie dedicata)
+    library.items = library.items.filter((x) => {
+      if (x.type !== 'movie') return true;
+      if (
+        x.videoPath &&
+        path.resolve(toRuntimeNasPath(x.videoPath)).toLowerCase() === resolvedVideoLower
+      ) {
+        return false;
+      }
+      if (
+        !isRootDir &&
+        x.folderPath &&
+        path.resolve(toRuntimeNasPath(x.folderPath)).toLowerCase() === seriesRootLower
+      ) {
+        return false;
+      }
+      return true;
+    });
+
+    const normShowTitle = normalizeSeriesTitle(showMeta?.title || episodeMeta.showTitle || '');
+    let show = library.items.find((x) => {
+      if (x.type !== 'tvshow') return false;
+      if (showMeta?.tmdbId && x.tmdbId && String(x.tmdbId) === String(showMeta.tmdbId)) {
+        return true;
+      }
+      if (
+        !isRootDir &&
+        ((x.folderPath &&
+          path.resolve(toRuntimeNasPath(x.folderPath)).toLowerCase() === seriesRootLower) ||
+          (x.folderPaths || []).some(
+            (f) => path.resolve(toRuntimeNasPath(f)).toLowerCase() === seriesRootLower
+          ))
+      ) {
+        return true;
+      }
+      if (normShowTitle && normalizeSeriesTitle(x.title) === normShowTitle) {
+        return true;
+      }
+      return false;
+    });
+
+    const newEp = {
+      id: makeId(`ep::${writeResult.nfoPath}`),
+      title: episodeMeta.title,
+      season: Number(episodeMeta.season) || 1,
+      episode: Number(episodeMeta.episode) || 1,
+      overview: episodeMeta.plot || '',
+      rating: episodeMeta.rating ? Number(episodeMeta.rating) : null,
+      aired: episodeMeta.aired || '',
+      runtime: null,
+      directors: episodeMeta.directors || [],
+      writers: episodeMeta.writers || [],
+      videoPath: resolvedVideoPath,
+      videoFileName: path.basename(resolvedVideoPath),
+      nfoPath: writeResult.nfoPath,
+      fileTimestampMs,
+      fileDate,
+    };
+
+    if (!show) {
+      const showKeyForId = isRootDir ? `root::${normShowTitle || dirPath}` : seriesRoot;
+      show = {
+        id: makeId(`tvshow::${showKeyForId}`),
+        type: 'tvshow',
+        title: showMeta?.title || episodeMeta.showTitle || path.basename(seriesRoot),
+        originalTitle: '',
+        tagline: '',
+        overview: showMeta?.plot || '',
+        rating: showMeta?.rating ? Number(showMeta.rating) : null,
+        criticRating: null,
+        year: showMeta?.year || null,
+        premiered: showMeta?.premiered || '',
+        runtime: null,
+        mpaa: showMeta?.mpaa || '',
+        imdbId: showMeta?.imdbId || '',
+        tmdbId: showMeta?.tmdbId || '',
+        directors: episodeMeta.directors || [],
+        writers: episodeMeta.writers || [],
+        genres: showMeta?.genres || [],
+        studios: showMeta?.studios || [],
+        countries: [],
+        tags: [],
+        actors: showMeta?.actors || [],
+        trailers: [],
+        posterPath:
+          writeResult.posterPath && fsSync.existsSync(writeResult.posterPath)
+            ? writeResult.posterPath
+            : '',
+        fanartPath:
+          writeResult.fanartPath && fsSync.existsSync(writeResult.fanartPath)
+            ? writeResult.fanartPath
+            : '',
+        logoPath: '',
+        remotePoster: showMeta?.posters?.[0] || '',
+        remoteFanart: showMeta?.backdrops?.[0] || '',
+        folderPath: seriesRoot,
+        folderPaths: [seriesRoot],
+        nfoPath: writeResult.showNfoPath || writeResult.nfoPath,
+        hasArchosNfo: true,
+        dateAdded: fileDate,
+        fileTimestampMs,
+        fileDate,
+        episodes: [newEp],
+        seasonCount: 1,
+        episodeCount: 1,
+      };
+      library.items.push(show);
+    } else {
+      const existingFolders = new Set(
+        (show.folderPaths || (show.folderPath ? [show.folderPath] : [])).map((f) =>
+          f.toLowerCase()
+        )
+      );
+      show.folderPaths = show.folderPaths || (show.folderPath ? [show.folderPath] : []);
+      if (!isRootDir && !existingFolders.has(seriesRootLower)) {
+        show.folderPaths.push(seriesRoot);
+      }
+      if (!show.posterPath && writeResult.posterPath && fsSync.existsSync(writeResult.posterPath)) {
+        show.posterPath = writeResult.posterPath;
+      }
+      if (!show.fanartPath && writeResult.fanartPath && fsSync.existsSync(writeResult.fanartPath)) {
+        show.fanartPath = writeResult.fanartPath;
+      }
+      if (writeResult.showNfoPath && !show.hasArchosNfo) {
+        show.nfoPath = writeResult.showNfoPath;
+        show.hasArchosNfo = true;
+      }
+      if (showMeta?.tmdbId && !show.tmdbId) show.tmdbId = showMeta.tmdbId;
+      if (showMeta?.imdbId && !show.imdbId) show.imdbId = showMeta.imdbId;
+      if (showMeta?.plot && !show.overview) show.overview = showMeta.plot;
+
+      show.episodes = (show.episodes || []).filter(
+        (e) =>
+          e.id !== newEp.id &&
+          (!e.videoPath ||
+            path.resolve(toRuntimeNasPath(e.videoPath)).toLowerCase() !== resolvedVideoLower)
+      );
+      show.episodes.push(newEp);
+      show.episodes.sort((a, b) => a.season - b.season || a.episode - b.episode);
+      const seasonsSet = new Set(show.episodes.map((e) => e.season).filter((s) => s > 0));
+      show.seasonCount = seasonsSet.size || 1;
+      show.episodeCount = show.episodes.length;
+      if (fileTimestampMs > (show.fileTimestampMs || 0)) {
+        show.fileTimestampMs = fileTimestampMs;
+        show.fileDate = fileDate;
+      }
+    }
+    return show;
+  }
+
+  return null;
+}
+
 // Genera il file .archos.nfo e le locandine compatibili con Nova Video Player sul NAS
 app.post('/api/unmatched/generate', async (req, res) => {
   try {
@@ -1091,170 +1369,14 @@ app.post('/api/unmatched/generate', async (req, res) => {
       episodeMeta,
     });
 
-    // Aggiorna immediatamente il catalogo in memoria e la cache
-    let fileTimestampMs = Date.now();
-    try {
-      const st = await fs.stat(resolvedVideoPath);
-      fileTimestampMs = Math.round(st.mtimeMs || st.birthtimeMs || Date.now());
-    } catch {
-      // ignore
-    }
-    const fileDate = new Date(fileTimestampMs).toISOString();
-    const dirPath = path.dirname(resolvedVideoPath);
-    const ext = path.extname(resolvedVideoPath);
-
-    if (type === 'movie' && movieMeta) {
-      const newMovieId = crypto
-        .createHash('md5')
-        .update(`movie::${writeResult.nfoPath}`.toLowerCase())
-        .digest('hex')
-        .slice(0, 16);
-
-      const newMovieEntry = {
-        id: newMovieId,
-        type: 'movie',
-        title: movieMeta.title,
-        originalTitle: movieMeta.originalTitle || '',
-        tagline: '',
-        overview: movieMeta.outline || movieMeta.overview || '',
-        rating: movieMeta.rating ? Number(movieMeta.rating) : null,
-        criticRating: null,
-        year: movieMeta.year ? Number(movieMeta.year) : null,
-        premiered: '',
-        runtime: movieMeta.runtime ? Number(movieMeta.runtime) : null,
-        mpaa: movieMeta.mpaa || '',
-        imdbId: movieMeta.imdbId || '',
-        tmdbId: movieMeta.tmdbId || '',
-        directors: movieMeta.directors || [],
-        writers: movieMeta.writers || [],
-        genres: movieMeta.genres || [],
-        studios: movieMeta.studios || [],
-        countries: [],
-        tags: [],
-        actors: movieMeta.actors || [],
-        trailers: [],
-        posterPath: fsSync.existsSync(writeResult.posterPath) ? writeResult.posterPath : '',
-        fanartPath: fsSync.existsSync(writeResult.fanartPath) ? writeResult.fanartPath : '',
-        logoPath: '',
-        remotePoster: movieMeta.posterUrl || movieMeta.posters?.[0] || '',
-        remoteFanart: movieMeta.backdropUrl || movieMeta.backdrops?.[0] || '',
-        folderPath: dirPath,
-        nfoPath: writeResult.nfoPath,
-        hasArchosNfo: true,
-        videoPath: resolvedVideoPath,
-        videoFileName: path.basename(resolvedVideoPath),
-        videoFormat: ext.slice(1).toUpperCase(),
-        dateAdded: fileDate,
-        fileTimestampMs,
-        fileDate,
-      };
-
-      const existingIdx = library.items.findIndex(
-        (x) =>
-          x.id === newMovieId ||
-          (x.videoPath && x.videoPath.toLowerCase() === resolvedVideoPath.toLowerCase())
-      );
-      if (existingIdx !== -1) {
-        library.items[existingIdx] = newMovieEntry;
-      } else {
-        library.items.push(newMovieEntry);
-      }
-    } else if (type === 'episode' && episodeMeta) {
-      const seriesRoot = resolveSeriesRootFolder(NAS_ROOT, dirPath);
-      let show = library.items.find(
-        (x) =>
-          x.type === 'tvshow' &&
-          ((showMeta?.tmdbId && String(x.tmdbId) === String(showMeta.tmdbId)) ||
-            (x.folderPath && x.folderPath.toLowerCase() === seriesRoot.toLowerCase()) ||
-            (episodeMeta.showTitle &&
-              x.title.toLowerCase() === episodeMeta.showTitle.toLowerCase()))
-      );
-
-      const newEp = {
-        id: crypto
-          .createHash('md5')
-          .update(`ep::${writeResult.nfoPath}`.toLowerCase())
-          .digest('hex')
-          .slice(0, 16),
-        title: episodeMeta.title,
-        season: Number(episodeMeta.season) || 1,
-        episode: Number(episodeMeta.episode) || 1,
-        overview: episodeMeta.plot || '',
-        rating: episodeMeta.rating ? Number(episodeMeta.rating) : null,
-        aired: episodeMeta.aired || '',
-        runtime: null,
-        directors: episodeMeta.directors || [],
-        writers: episodeMeta.writers || [],
-        videoPath: resolvedVideoPath,
-        videoFileName: path.basename(resolvedVideoPath),
-        nfoPath: writeResult.nfoPath,
-        fileTimestampMs,
-        fileDate,
-      };
-
-      if (!show) {
-        const showId = crypto
-          .createHash('md5')
-          .update(`tvshow::${seriesRoot}`.toLowerCase())
-          .digest('hex')
-          .slice(0, 16);
-        show = {
-          id: showId,
-          type: 'tvshow',
-          title: showMeta?.title || episodeMeta.showTitle || path.basename(seriesRoot),
-          originalTitle: '',
-          tagline: '',
-          overview: showMeta?.plot || '',
-          rating: showMeta?.rating ? Number(showMeta.rating) : null,
-          criticRating: null,
-          year: showMeta?.year || null,
-          premiered: showMeta?.premiered || '',
-          runtime: null,
-          mpaa: showMeta?.mpaa || '',
-          imdbId: showMeta?.imdbId || '',
-          tmdbId: showMeta?.tmdbId || '',
-          directors: episodeMeta.directors || [],
-          writers: episodeMeta.writers || [],
-          genres: showMeta?.genres || [],
-          studios: showMeta?.studios || [],
-          countries: [],
-          tags: [],
-          actors: showMeta?.actors || [],
-          trailers: [],
-          posterPath: '',
-          fanartPath: '',
-          logoPath: '',
-          remotePoster: showMeta?.posters?.[0] || '',
-          remoteFanart: showMeta?.backdrops?.[0] || '',
-          folderPath: seriesRoot,
-          folderPaths: [seriesRoot],
-          nfoPath: writeResult.nfoPath,
-          hasArchosNfo: true,
-          dateAdded: fileDate,
-          fileTimestampMs,
-          fileDate,
-          episodes: [newEp],
-          seasonCount: 1,
-          episodeCount: 1,
-        };
-        library.items.push(show);
-      } else {
-        show.episodes = (show.episodes || []).filter(
-          (e) =>
-            e.id !== newEp.id &&
-            (!e.videoPath || e.videoPath.toLowerCase() !== resolvedVideoPath.toLowerCase())
-        );
-        show.episodes.push(newEp);
-        show.episodes.sort((a, b) => a.season - b.season || a.episode - b.episode);
-        const seasonsSet = new Set(show.episodes.map((e) => e.season).filter((s) => s > 0));
-        show.seasonCount = seasonsSet.size || 1;
-        show.episodeCount = show.episodes.length;
-        if (fileTimestampMs > (show.fileTimestampMs || 0)) {
-          show.fileTimestampMs = fileTimestampMs;
-          show.fileDate = fileDate;
-        }
-      }
-    }
+    await upsertGeneratedMediaIntoLibrary({
+      resolvedVideoPath,
+      type,
+      movieMeta,
+      showMeta,
+      episodeMeta,
+      writeResult,
+    });
 
     updateLibraryStats();
     await saveCache(library);
@@ -1269,6 +1391,244 @@ app.post('/api/unmatched/generate', async (req, res) => {
   } catch (err) {
     console.error('[GenerateNova] Errore:', err);
     res.status(500).json({ error: err.message || 'Errore creazione file .archos.nfo' });
+  }
+});
+
+// Genera in batch i file .archos.nfo per un intero gruppo di episodi di una Serie TV
+app.post('/api/unmatched/generate-batch', async (req, res) => {
+  try {
+    const { tmdbId = '', type = 'episode', items = [] } = req.body || {};
+    if (!tmdbId || type !== 'episode' || !Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ error: 'Parametri batch non validi (richiesti tmdbId e items)' });
+    }
+
+    const showMeta = await fetchTmdbShowDetails(String(tmdbId));
+    const createdFiles = [];
+    const failedItems = [];
+    let generatedCount = 0;
+
+    const CONCURRENCY = 3;
+    for (let i = 0; i < items.length; i += CONCURRENCY) {
+      const chunk = items.slice(i, i + CONCURRENCY);
+      await Promise.all(
+        chunk.map(async (entry) => {
+          const resolvedVideoPath = toRuntimeNasPath(entry?.videoPath);
+          if (!resolvedVideoPath || !isSafeNasPath(resolvedVideoPath)) {
+            failedItems.push({ videoPath: entry?.videoPath || '', error: 'Percorso non valido' });
+            return;
+          }
+          try {
+            const season = Number(entry.season) || 1;
+            const episode = Number(entry.episode) || 1;
+            const episodeMeta = await fetchTmdbEpisodeDetails({
+              tmdbId: String(tmdbId),
+              showMeta,
+              season,
+              episode,
+            });
+            const writeResult = await writeNovaFilesToNas({
+              videoPath: resolvedVideoPath,
+              type: 'episode',
+              showMeta,
+              episodeMeta,
+            });
+            await upsertGeneratedMediaIntoLibrary({
+              resolvedVideoPath,
+              type: 'episode',
+              showMeta,
+              episodeMeta,
+              writeResult,
+            });
+            createdFiles.push(...writeResult.createdFiles);
+            generatedCount++;
+          } catch (err) {
+            failedItems.push({
+              videoPath: entry.videoPath,
+              error: err.message || 'Errore generazione',
+            });
+          }
+        })
+      );
+    }
+
+    updateLibraryStats();
+    await saveCache(library);
+
+    res.json({
+      message: `Generati ${generatedCount}/${items.length} episodi per "${showMeta.title}".`,
+      generatedCount,
+      failedItems,
+      createdFiles: Array.from(new Set(createdFiles)),
+      stats: library.stats,
+    });
+  } catch (err) {
+    console.error('[GenerateBatch] Errore:', err);
+    res.status(500).json({ error: err.message || 'Errore durante la generazione batch' });
+  }
+});
+
+// Ri-identifica un film o una serie TV esistente su TMDb (anche cambiando tipo Film <-> Serie TV)
+app.post('/api/media/:id/reidentify', async (req, res) => {
+  try {
+    const idx = library.items.findIndex((x) => x.id === req.params.id);
+    if (idx === -1) {
+      return res.status(404).json({ error: 'Elemento non trovato' });
+    }
+
+    const item = library.items[idx];
+    const { targetType, tmdbId, season = 1, episode = 1 } = req.body || {};
+    if (!['movie', 'tvshow'].includes(targetType) || !tmdbId) {
+      return res.status(400).json({ error: 'Parametri targetType e tmdbId obbligatori' });
+    }
+
+    const runtimeFolder = toRuntimeNasPath(item.folderPath || '');
+    const isRootNasDir =
+      !runtimeFolder || path.resolve(runtimeFolder).toLowerCase() === path.resolve(NAS_ROOT).toLowerCase();
+
+    if (targetType === 'movie') {
+      // Scegli il file video principale
+      let primaryVideoPath = item.videoPath ? toRuntimeNasPath(item.videoPath) : '';
+      if (!primaryVideoPath && Array.isArray(item.episodes) && item.episodes.length > 0) {
+        primaryVideoPath = item.episodes.find((e) => e.videoPath)?.videoPath
+          ? toRuntimeNasPath(item.episodes.find((e) => e.videoPath).videoPath)
+          : '';
+      }
+      if (!primaryVideoPath && !isRootNasDir) {
+        const folderVids = await collectVideoFilesInFolder(runtimeFolder, false, 3);
+        primaryVideoPath = folderVids[0]?.fullPath || '';
+      }
+      if (!primaryVideoPath || !isSafeNasPath(primaryVideoPath)) {
+        return res.status(400).json({ error: 'Nessun file video valido trovato per questo elemento' });
+      }
+
+      const { movieMeta } = await fetchTmdbFullDetails({
+        tmdbId: String(tmdbId),
+        type: 'movie',
+      });
+
+      // Se era una serie TV, rimuovi i vecchi *-tvshow.archos.nfo nella cartella
+      if (item.type === 'tvshow') {
+        const deleted = [];
+        if (item.nfoPath && path.basename(item.nfoPath).toLowerCase().includes('tvshow')) {
+          await deleteFileIfSafe(item.nfoPath, deleted);
+        }
+        library.items.splice(idx, 1);
+      }
+
+      const writeResult = await writeNovaFilesToNas({
+        videoPath: primaryVideoPath,
+        type: 'movie',
+        movieMeta,
+      });
+
+      const updated = await upsertGeneratedMediaIntoLibrary({
+        resolvedVideoPath: primaryVideoPath,
+        type: 'movie',
+        movieMeta,
+        writeResult,
+      });
+
+      updateLibraryStats();
+      await saveCache(library);
+
+      return res.json({
+        message: `"${updated.title}" identificato come Film.`,
+        item: enrichImageUrls(updated),
+        stats: library.stats,
+      });
+    }
+
+    // targetType === 'tvshow'
+    const showMeta = await fetchTmdbShowDetails(String(tmdbId));
+    let videoEntries = [];
+
+    if (item.type === 'tvshow' && Array.isArray(item.episodes) && item.episodes.length > 0) {
+      videoEntries = item.episodes
+        .filter((e) => e.videoPath)
+        .map((e) => ({
+          videoPath: toRuntimeNasPath(e.videoPath),
+          season: e.season ?? 1,
+          episode: e.episode ?? 1,
+        }));
+    } else if (item.type === 'movie') {
+      if (!isRootNasDir) {
+        const folderVids = await collectVideoFilesInFolder(runtimeFolder, false, 4);
+        videoEntries = folderVids.map((v, i) => {
+          const parsed = extractSeasonEpisodeFromPath(v.fullPath);
+          return {
+            videoPath: v.fullPath,
+            season: parsed.matched ? parsed.season : Number(season) || 1,
+            episode: parsed.matched ? parsed.episode : i + 1,
+          };
+        });
+      }
+      if (videoEntries.length === 0 && item.videoPath) {
+        const vp = toRuntimeNasPath(item.videoPath);
+        const parsed = extractSeasonEpisodeFromPath(vp);
+        videoEntries.push({
+          videoPath: vp,
+          season: parsed.matched ? parsed.season : Number(season) || 1,
+          episode: parsed.matched ? parsed.episode : Number(episode) || 1,
+        });
+      }
+    }
+
+    if (videoEntries.length === 0) {
+      return res.status(400).json({ error: 'Nessun file video trovato per rigenerare la serie TV' });
+    }
+
+    // Se era già una serie TV con vecchio *-tvshow.archos.nfo diverso, rimuovilo prima di scrivere il nuovo
+    if (item.type === 'tvshow' && item.nfoPath) {
+      const oldBase = path.basename(item.nfoPath).toLowerCase();
+      if (oldBase.endsWith('-tvshow.archos.nfo') || oldBase === 'tvshow.archos.nfo') {
+        await deleteFileIfSafe(item.nfoPath, []);
+      }
+    }
+    // Rimuovi il vecchio elemento dalla lista prima di rigenerare (evita residui con vecchio ID)
+    library.items.splice(idx, 1);
+
+    let updatedShow = null;
+    const CONCURRENCY = 3;
+    for (let i = 0; i < videoEntries.length; i += CONCURRENCY) {
+      const chunk = videoEntries.slice(i, i + CONCURRENCY);
+      await Promise.all(
+        chunk.map(async (ve, chunkIdx) => {
+          if (!isSafeNasPath(ve.videoPath)) return;
+          const episodeMeta = await fetchTmdbEpisodeDetails({
+            tmdbId: String(tmdbId),
+            showMeta,
+            season: ve.season,
+            episode: ve.episode,
+          });
+          const writeResult = await writeNovaFilesToNas({
+            videoPath: ve.videoPath,
+            type: 'episode',
+            showMeta,
+            episodeMeta,
+            overwriteShowNfo: i === 0 && chunkIdx === 0,
+          });
+          updatedShow = await upsertGeneratedMediaIntoLibrary({
+            resolvedVideoPath: ve.videoPath,
+            type: 'episode',
+            showMeta,
+            episodeMeta,
+            writeResult,
+          });
+        })
+      );
+    }
+
+    updateLibraryStats();
+    await saveCache(library);
+
+    return res.json({
+      message: `"${updatedShow?.title || showMeta.title}" identificata come Serie TV (${videoEntries.length} episodi).`,
+      item: updatedShow ? enrichImageUrls(updatedShow) : null,
+      stats: library.stats,
+    });
+  } catch (err) {
+    console.error('[Reidentify] Errore:', err);
+    res.status(500).json({ error: err.message || 'Errore durante la ri-identificazione' });
   }
 });
 

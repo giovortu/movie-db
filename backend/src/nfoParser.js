@@ -18,6 +18,7 @@ const xmlParser = new XMLParser({
       'actor',
       'thumb',
       'trailer',
+      'uniqueid',
     ].includes(name);
   },
 });
@@ -109,6 +110,44 @@ function extractThumbs(node) {
   };
 }
 
+function extractUniqueIds(root) {
+  let imdb = '';
+  let tmdb = '';
+  for (const uid of toArray(root?.uniqueid)) {
+    const type =
+      typeof uid === 'object' ? String(uid['@_type'] || '').trim().toLowerCase() : '';
+    const val = extractText(uid);
+    if (!val) continue;
+    if (type === 'imdb' && !imdb) imdb = val;
+    else if (type === 'tmdb' && !tmdb) tmdb = val;
+  }
+  return { imdb, tmdb };
+}
+
+function extractNestedRating(root) {
+  const rawTop = parseFloat(extractText(root?.rating));
+  if (Number.isFinite(rawTop) && rawTop > 0) {
+    return Math.round(rawTop * 10) / 10;
+  }
+  const ratingsList = toArray(root?.ratings?.rating);
+  if (ratingsList.length === 0) return null;
+
+  const preferred =
+    ratingsList.find((r) => r && typeof r === 'object' && r['@_default'] === 'true') ||
+    ratingsList.find((r) => r && typeof r === 'object' && r['@_name'] === 'tmdb') ||
+    ratingsList[0];
+
+  const candidates = preferred ? [preferred, ...ratingsList] : ratingsList;
+  for (const r of candidates) {
+    if (!r || typeof r !== 'object') continue;
+    const val = parseFloat(extractText(r.value));
+    if (Number.isFinite(val) && val > 0) {
+      return Math.round(val * 10) / 10;
+    }
+  }
+  return null;
+}
+
 /**
  * Parses a Kodi / MX Player / Archos / Jellyfin XML .nfo content string.
  * Returns { kind: 'movie' | 'tvshow' | 'episodedetails', data: {...} } or null if invalid.
@@ -149,8 +188,7 @@ export function parseNfoContent(rawContent) {
   const plot = extractText(root.plot);
   const tagline = extractText(root.tagline);
 
-  const ratingRaw = parseFloat(extractText(root.rating));
-  const rating = Number.isFinite(ratingRaw) && ratingRaw > 0 ? Math.round(ratingRaw * 10) / 10 : null;
+  const rating = extractNestedRating(root);
 
   const criticRatingRaw = parseFloat(extractText(root.criticrating));
   const criticRating = Number.isFinite(criticRatingRaw) && criticRatingRaw > 0 ? criticRatingRaw : null;
@@ -167,12 +205,16 @@ export function parseNfoContent(rawContent) {
   const runtime = Number.isFinite(runtimeRaw) && runtimeRaw > 0 ? runtimeRaw : null;
 
   const mpaa = extractText(root.mpaa);
+  const idText = extractText(root.id);
+  const { imdb: uniqueImdb, tmdb: uniqueTmdb } = extractUniqueIds(root);
   const imdbId =
     extractText(root.imdbid) ||
-    (extractText(root.id).startsWith('tt') ? extractText(root.id) : '');
+    uniqueImdb ||
+    (idText.startsWith('tt') ? idText : '');
   const tmdbId =
     extractText(root.tmdbid) ||
-    (!extractText(root.id).startsWith('tt') ? extractText(root.id) : '');
+    uniqueTmdb ||
+    (idText && !idText.startsWith('tt') && /^\d+$/.test(idText) ? idText : '');
 
   const directors = extractStringList(root.director);
   const writers = extractStringList([
