@@ -12,8 +12,8 @@ export default defineConfig(({ mode }) => {
   const rootDir = path.resolve(__dirname, '..');
   const env = loadEnv(mode, rootDir, '');
 
-  const frontendPort = parseInt(env.FRONTEND_PORT || '5173', 10);
-  const backendPort = parseInt(env.BACKEND_PORT || env.PORT || '3001', 10);
+  const frontendPort = parseInt(env.FRONTEND_PORT || '3006', 10);
+  const backendPort = parseInt(env.BACKEND_PORT || env.PORT || '3005', 10);
 
   return {
     envDir: rootDir,

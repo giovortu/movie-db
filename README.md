@@ -37,8 +37,8 @@ npm run install:all
 ```bash
 npm run dev
 ```
-- **Frontend Web UI**: `http://localhost:5173`
-- **Backend API**: `http://localhost:3001`
+- **Frontend Web UI**: `http://localhost:3006`
+- **Backend API**: `http://localhost:3005`
 
 ### 3. Scansione manuale da riga di comando (opzionale)
 ```bash
@@ -55,6 +55,6 @@ npm run scan --prefix backend
 ```bash
 docker compose up -d --build
 ```
-- **Frontend Web UI (Nginx + React)**: `http://localhost:8080`
-- **Backend API**: `http://localhost:3001`
+- **Frontend Web UI (Nginx + React)**: `http://localhost:3006`
+- **Backend API**: `http://localhost:3005`
 

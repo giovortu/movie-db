@@ -1,0 +1,319 @@
+package com.cinemanas.tv.ui
+
+import android.app.Activity
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import com.cinemanas.tv.data.ApiClient
+import com.cinemanas.tv.data.AppSettings
+import com.cinemanas.tv.data.MediaDetail
+import com.cinemanas.tv.data.PlayableItem
+import com.cinemanas.tv.data.PlaybackRequest
+import com.cinemanas.tv.data.PlayerMode
+import com.cinemanas.tv.data.SettingsRepository
+import com.cinemanas.tv.data.WatchProgressPayload
+import com.cinemanas.tv.player.ExternalPlayerLauncher
+import com.cinemanas.tv.player.PlayerScreen
+import com.cinemanas.tv.ui.components.NavTab
+import com.cinemanas.tv.ui.components.SidebarNav
+import com.cinemanas.tv.ui.screens.CatalogGridScreen
+import com.cinemanas.tv.ui.screens.DetailScreen
+import com.cinemanas.tv.ui.screens.HomeScreen
+import com.cinemanas.tv.ui.screens.SearchScreen
+import com.cinemanas.tv.ui.screens.SettingsScreen
+import com.cinemanas.tv.ui.theme.BgPrimary
+import kotlinx.coroutines.launch
+
+private data class ActiveExternalMeta(
+    val videoPath: String,
+    val itemId: String,
+    val type: String,
+    val title: String,
+    val subtitle: String,
+    val season: Int?,
+    val episode: Int?,
+    val posterPath: String,
+    val remotePoster: String,
+)
+
+@Composable
+fun CinemaNasTvApp(
+    settingsRepository: SettingsRepository,
+    apiClient: ApiClient,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val settings by settingsRepository.settingsFlow.collectAsState(initial = AppSettings())
+
+    var activeTab by remember { mutableStateOf(NavTab.HOME) }
+    var selectedDetailId by remember { mutableStateOf<String?>(null) }
+    var activePlayback by remember { mutableStateOf<PlaybackRequest?>(null) }
+    var refreshToken by remember { mutableIntStateOf(0) }
+    var pendingExternalMeta by remember { mutableStateOf<ActiveExternalMeta?>(null) }
+
+    val externalPlayerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val meta = pendingExternalMeta
+        pendingExternalMeta = null
+        if (meta != null && (result.resultCode == Activity.RESULT_OK || result.data != null)) {
+            val extracted = ExternalPlayerLauncher.extractPlaybackResult(result.data)
+            if (extracted != null) {
+                val (posMs, durMs) = extracted
+                scope.launch {
+                    runCatching {
+                        apiClient.saveProgress(
+                            settings.serverUrl,
+                            WatchProgressPayload(
+                                videoPath = meta.videoPath,
+                                itemId = meta.itemId,
+                                type = meta.type,
+                                title = meta.title,
+                                subtitle = meta.subtitle,
+                                season = meta.season,
+                                episode = meta.episode,
+                                posterPath = meta.posterPath,
+                                remotePoster = meta.remotePoster,
+                                positionMs = posMs,
+                                durationMs = durMs,
+                            )
+                        )
+                    }
+                    refreshToken++
+                }
+            }
+        }
+    }
+
+    fun launchExternalVideo(
+        playable: PlayableItem,
+        positionMs: Long,
+        itemId: String,
+        type: String,
+        title: String,
+        posterPath: String,
+        remotePoster: String,
+        modeOverride: PlayerMode = settings.playerMode,
+    ) {
+        val streamUrl = ApiClient.buildStreamUrl(settings.serverUrl, playable.videoPath)
+        val displayTitle = if (playable.subtitle.isNotBlank()) {
+            "$title — ${playable.subtitle}"
+        } else title
+        val intent = ExternalPlayerLauncher.buildVideoIntent(
+            context = context,
+            streamUrl = streamUrl,
+            title = displayTitle,
+            positionMs = positionMs,
+            playerMode = modeOverride,
+        )
+        pendingExternalMeta = ActiveExternalMeta(
+            videoPath = playable.videoPath,
+            itemId = itemId,
+            type = type,
+            title = title,
+            subtitle = playable.subtitle,
+            season = playable.season,
+            episode = playable.episode,
+            posterPath = posterPath,
+            remotePoster = remotePoster,
+        )
+        runCatching {
+            externalPlayerLauncher.launch(intent)
+        }.onFailure {
+            pendingExternalMeta = null
+            Toast.makeText(context, "Nessun player video trovato su questo dispositivo.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    fun launchConfiguredPlayback(req: PlaybackRequest) {
+        if (settings.playerMode == PlayerMode.EXOPLAYER) {
+            activePlayback = req
+            return
+        }
+        val target = req.queue.getOrNull(req.startIndex) ?: return
+        launchExternalVideo(
+            playable = target,
+            positionMs = req.startPositionMs,
+            itemId = req.itemId,
+            type = req.type,
+            title = req.title,
+            posterPath = req.posterPath,
+            remotePoster = req.remotePoster,
+            modeOverride = settings.playerMode,
+        )
+    }
+
+    fun launchSeriesM3u(detail: MediaDetail, season: Int?) {
+        val m3uUrl = ApiClient.buildSeriesM3uUrl(settings.serverUrl, detail.id, season)
+        val modeForM3u = if (settings.playerMode == PlayerMode.EXOPLAYER) {
+            PlayerMode.VLC
+        } else {
+            settings.playerMode
+        }
+        val title = if (season != null) "${detail.title} - Stagione $season" else detail.title
+        val intent = ExternalPlayerLauncher.buildSeriesM3uIntent(
+            context = context,
+            m3uUrl = m3uUrl,
+            title = title,
+            playerMode = modeForM3u,
+        )
+        runCatching {
+            context.startActivity(intent)
+        }.onFailure {
+            Toast.makeText(context, "Nessuna app compatibile con playlist .m3u trovata.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    when {
+        activePlayback != null -> {
+            val req = activePlayback!!
+            PlayerScreen(
+                request = req,
+                baseUrl = settings.serverUrl,
+                apiClient = apiClient,
+                onOpenExternal = { item, posMs ->
+                    activePlayback = null
+                    val extMode = if (settings.playerMode == PlayerMode.EXOPLAYER) PlayerMode.VLC else settings.playerMode
+                    launchExternalVideo(
+                        playable = item,
+                        positionMs = posMs,
+                        itemId = req.itemId,
+                        type = req.type,
+                        title = req.title,
+                        posterPath = req.posterPath,
+                        remotePoster = req.remotePoster,
+                        modeOverride = extMode,
+                    )
+                },
+                onClose = {
+                    activePlayback = null
+                    refreshToken++
+                },
+            )
+        }
+
+        selectedDetailId != null -> {
+            DetailScreen(
+                itemId = selectedDetailId!!,
+                baseUrl = settings.serverUrl,
+                apiClient = apiClient,
+                playerMode = settings.playerMode,
+                refreshToken = refreshToken,
+                onPlayConfigured = { req -> launchConfiguredPlayback(req) },
+                onPlayExoPlayer = { req -> activePlayback = req },
+                onPlayExternal = { item, posMs, detail ->
+                    val extMode = if (settings.playerMode == PlayerMode.EXOPLAYER) PlayerMode.VLC else settings.playerMode
+                    launchExternalVideo(
+                        playable = item,
+                        positionMs = posMs,
+                        itemId = detail.id,
+                        type = detail.type,
+                        title = detail.title,
+                        posterPath = detail.posterPath,
+                        remotePoster = detail.remotePoster,
+                        modeOverride = extMode,
+                    )
+                },
+                onPlaySeriesM3u = { detail, season -> launchSeriesM3u(detail, season) },
+                onBack = {
+                    selectedDetailId = null
+                    refreshToken++
+                },
+            )
+        }
+
+        else -> {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(BgPrimary)
+            ) {
+                SidebarNav(
+                    activeTab = activeTab,
+                    onSelectTab = { activeTab = it }
+                )
+
+                Box(modifier = Modifier.weight(1f).fillMaxSize()) {
+                    when (activeTab) {
+                        NavTab.HOME -> HomeScreen(
+                            baseUrl = settings.serverUrl,
+                            apiClient = apiClient,
+                            refreshToken = refreshToken,
+                            onSelectMedia = { selectedDetailId = it },
+                            onResumeProgress = { prog ->
+                                launchConfiguredPlayback(
+                                    PlaybackRequest(
+                                        itemId = prog.itemId,
+                                        type = prog.type,
+                                        title = prog.title,
+                                        subtitle = prog.subtitle,
+                                        posterPath = prog.posterPath,
+                                        remotePoster = prog.remotePoster,
+                                        queue = listOf(
+                                            PlayableItem(
+                                                videoPath = prog.videoPath,
+                                                title = prog.title,
+                                                subtitle = prog.subtitle,
+                                                season = prog.season,
+                                                episode = prog.episode,
+                                            )
+                                        ),
+                                        startIndex = 0,
+                                        startPositionMs = prog.positionMs,
+                                    )
+                                )
+                            },
+                            onOpenSettings = { activeTab = NavTab.SETTINGS },
+                        )
+
+                        NavTab.MOVIES -> CatalogGridScreen(
+                            mediaType = "movie",
+                            screenTitle = "Film",
+                            baseUrl = settings.serverUrl,
+                            apiClient = apiClient,
+                            refreshToken = refreshToken,
+                            onSelectMedia = { selectedDetailId = it },
+                        )
+
+                        NavTab.SERIES -> CatalogGridScreen(
+                            mediaType = "tvshow",
+                            screenTitle = "Serie TV",
+                            baseUrl = settings.serverUrl,
+                            apiClient = apiClient,
+                            refreshToken = refreshToken,
+                            onSelectMedia = { selectedDetailId = it },
+                        )
+
+                        NavTab.SEARCH -> SearchScreen(
+                            baseUrl = settings.serverUrl,
+                            apiClient = apiClient,
+                            onSelectMedia = { selectedDetailId = it },
+                        )
+
+                        NavTab.SETTINGS -> SettingsScreen(
+                            settings = settings,
+                            apiClient = apiClient,
+                            onSaveServerUrl = { settingsRepository.updateServerUrl(it) },
+                            onSelectPlayerMode = { settingsRepository.updatePlayerMode(it) },
+                            onCatalogMutated = { refreshToken++ },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

@@ -7,7 +7,7 @@ services:
     restart: unless-stopped
     environment:
       - NODE_ENV=production
-      - PORT=3001
+      - PORT=3005
       - NAS_MOVIES_PATH=/mnt/nas/movies
       - NAS_DISPLAY_PATH=${NAS_MOVIES_PATH:-\\storagepi\NAS\Movies}
       - TMDB_API_KEY=${TMDB_API_KEY:-}
@@ -20,9 +20,9 @@ services:
       # Persiste la cache del database tra i riavvii del container
       - ./backend/data:/app/data
     expose:
-      - "3001"
+      - "3005"
     ports:
-      - "${BACKEND_PORT:-3001}:3001"
+      - "${BACKEND_PORT:-3005}:3005"
 
   frontend:
     build:
@@ -33,7 +33,7 @@ services:
     depends_on:
       - backend
     ports:
-      - "${FRONTEND_PORT:-5173}:80"
+      - "${FRONTEND_PORT:-3006}:80"
 
 # Opzionale: se esegui Docker su un host Linux senza mount locale, puoi usare direttamente un volume CIFS/SMB:
 # volumes:

@@ -11,9 +11,9 @@ COPY src ./src
 RUN mkdir -p /app/data
 
 ENV NODE_ENV=production
-ENV PORT=3001
+ENV PORT=3005
 ENV NAS_MOVIES_PATH=/mnt/nas/movies
 
-EXPOSE 3001
+EXPOSE 3005
 
 CMD ["node", "src/server.js"]

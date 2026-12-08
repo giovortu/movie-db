@@ -34,6 +34,13 @@ import {
   buildM3uPlaylist,
   buildMultiM3uPlaylist,
 } from './streamUtils.js';
+import {
+  loadProgress,
+  saveProgress,
+  upsertProgressEntry,
+  deleteProgressEntry,
+  listProgressEntries,
+} from './progressStore.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -48,10 +55,12 @@ for (const envCandidate of [
   }
 }
 
-const PORT = parseInt(process.env.BACKEND_PORT || process.env.PORT || '3001', 10);
+const PORT = parseInt(process.env.BACKEND_PORT || process.env.PORT || '3005', 10);
 const NAS_ROOT = process.env.NAS_MOVIES_PATH || '\\\\storagepi\\NAS\\Movies';
 const NAS_DISPLAY_ROOT = process.env.NAS_DISPLAY_PATH || NAS_ROOT;
 const CACHE_FILE = path.join(__dirname, '..', 'data', 'library-cache.json');
+const PROGRESS_FILE = path.join(__dirname, '..', 'data', 'watch-progress.json');
+let watchProgress = {};
 
 /**
  * Converte automaticamente un percorso salvato in cache (es. \\storagepi\NAS\Movies\...)
@@ -2194,7 +2203,46 @@ app.get('/api/stream/series/:id/playlist.m3u', async (req, res) => {
   return res.send(m3u);
 });
 
+// Watch progress API ("Continua a guardare" sincronizzato tra dispositivi / Google TV)
+app.get('/api/progress', (_req, res) => {
+  const items = listProgressEntries(watchProgress).map(enrichImageUrls);
+  res.json({ items });
+});
+
+app.post('/api/progress', async (req, res) => {
+  try {
+    const body = req.body || {};
+    if (!body.videoPath) {
+      return res.status(400).json({ error: 'Parametro videoPath obbligatorio' });
+    }
+    const result = upsertProgressEntry(watchProgress, body);
+    await saveProgress(PROGRESS_FILE, watchProgress);
+    const items = listProgressEntries(watchProgress).map(enrichImageUrls);
+    res.json({
+      completed: result.completed,
+      item: result.item ? enrichImageUrls(result.item) : null,
+      items,
+    });
+  } catch (err) {
+    res.status(400).json({ error: err.message || 'Errore salvataggio avanzamento' });
+  }
+});
+
+app.delete('/api/progress', async (req, res) => {
+  const videoPath = req.query.videoPath ? String(req.query.videoPath) : '';
+  if (!videoPath) {
+    return res.status(400).json({ error: 'Parametro videoPath obbligatorio' });
+  }
+  const removed = deleteProgressEntry(watchProgress, videoPath);
+  if (removed) {
+    await saveProgress(PROGRESS_FILE, watchProgress);
+  }
+  const items = listProgressEntries(watchProgress).map(enrichImageUrls);
+  res.json({ removed, items });
+});
+
 async function start() {
+  watchProgress = await loadProgress(PROGRESS_FILE);
   const hasCache = await loadCache();
   if (!hasCache) {
     console.log(`[Startup] Nessuna cache trovata. Avvio scansione iniziale di ${NAS_ROOT}...`);
