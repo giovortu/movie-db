@@ -164,7 +164,6 @@ export default function VideoPlayerModal({ stream, onClose }) {
             </div>
             <a
               href={playlistUrl}
-              download
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold shrink-0 self-end sm:self-auto"
             >
               <ExternalLink className="w-3.5 h-3.5" />
@@ -219,9 +218,8 @@ export default function VideoPlayerModal({ stream, onClose }) {
 
             <a
               href={playlistUrl}
-              download
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold transition-colors"
-              title="Scarica playlist .m3u da aprire con VLC / IINA / PotPlayer"
+              title="Apri playlist .m3u con VLC / IINA / PotPlayer"
             >
               <ExternalLink className="w-3.5 h-3.5" />
               Apri in VLC (.m3u)

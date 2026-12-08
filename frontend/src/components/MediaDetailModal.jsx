@@ -939,9 +939,8 @@ export default function MediaDetailModal({
                       videoFiles[0]?.fullPath || detail.videoPath,
                       detail.title
                     )}
-                    download
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/30 text-xs font-semibold transition-colors"
-                    title="Scarica playlist .m3u per aprire lo stream in VLC / player esterno"
+                    title="Apri playlist .m3u in VLC / player esterno"
                   >
                     <ExternalLink className="w-3.5 h-3.5" />
                     VLC (.m3u)
@@ -951,9 +950,8 @@ export default function MediaDetailModal({
               {isTv && (episodes.some((e) => e.videoPath) || videoFiles.length > 0) && (
                 <a
                   href={`/api/stream/series/${encodeURIComponent(detail.id)}/playlist.m3u`}
-                  download
                   className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold transition-colors shadow"
-                  title="Scarica playlist .m3u con tutti gli episodi della serie per VLC"
+                  title="Apri playlist .m3u con tutti gli episodi della serie in VLC"
                 >
                   <Play className="w-3.5 h-3.5 fill-slate-950" />
                   Riproduci Serie in VLC (.m3u)
@@ -1140,7 +1138,6 @@ export default function MediaDetailModal({
                           </button>
                           <a
                             href={buildPlaylistUrl(vf.fullPath, detail.title)}
-                            download
                             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-colors"
                             title="Apri in VLC (.m3u)"
                           >
@@ -1197,7 +1194,6 @@ export default function MediaDetailModal({
                         </button>
                         <a
                           href={buildPlaylistUrl(detail.videoPath, detail.title)}
-                          download
                           className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-colors"
                           title="Apri in VLC (.m3u)"
                         >
@@ -1276,7 +1272,6 @@ export default function MediaDetailModal({
                           </button>
                           <a
                             href={buildPlaylistUrl(vf.fullPath, `${detail.title} - ${vf.name}`)}
-                            download
                             className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700"
                             title="Apri in VLC (.m3u)"
                           >
@@ -1378,9 +1373,8 @@ export default function MediaDetailModal({
                       href={`/api/stream/series/${encodeURIComponent(
                         detail.id
                       )}/playlist.m3u?season=${encodeURIComponent(selectedSeason)}`}
-                      download
                       className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/30 text-xs font-semibold shrink-0 transition-colors"
-                      title={`Scarica playlist .m3u della Stagione ${selectedSeason} per VLC`}
+                      title={`Apri playlist .m3u della Stagione ${selectedSeason} in VLC`}
                     >
                       <ExternalLink className="w-3.5 h-3.5" />
                       Stagione {selectedSeason} in VLC (.m3u)
@@ -1537,7 +1531,6 @@ export default function MediaDetailModal({
                                     '0'
                                   )}E${String(ep.episode).padStart(2, '0')} - ${ep.title}`
                                 )}
-                                download
                                 className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700"
                                 title="Apri in VLC (.m3u)"
                               >

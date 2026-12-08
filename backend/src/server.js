@@ -2099,7 +2099,7 @@ app.get('/api/stream/playlist.m3u', (req, res) => {
   res.setHeader('Content-Type', 'audio/x-mpegurl; charset=utf-8');
   res.setHeader(
     'Content-Disposition',
-    `attachment; filename*=UTF-8''${encodeURIComponent(safeDownloadName + '.m3u')}`
+    `inline; filename*=UTF-8''${encodeURIComponent(safeDownloadName + '.m3u')}`
   );
   return res.send(m3u);
 });
@@ -2189,7 +2189,7 @@ app.get('/api/stream/series/:id/playlist.m3u', async (req, res) => {
   res.setHeader('Content-Type', 'audio/x-mpegurl; charset=utf-8');
   res.setHeader(
     'Content-Disposition',
-    `attachment; filename*=UTF-8''${encodeURIComponent(safeDownloadName + '.m3u')}`
+    `inline; filename*=UTF-8''${encodeURIComponent(safeDownloadName + '.m3u')}`
   );
   return res.send(m3u);
 });
