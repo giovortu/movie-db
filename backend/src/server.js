@@ -13,6 +13,7 @@ import {
   resolveSeriesRootFolder,
   extractSeasonEpisodeFromPath,
   normalizeSeriesTitle,
+  stripMediaExtension,
 } from './mediaUtils.js';
 import {
   getTmdbCredentials,
@@ -25,6 +26,13 @@ import {
   writeNovaTvShowFilesToDir,
   resolveTargetShowDir,
 } from './novaGenerator.js';
+import {
+  getVideoMimeType,
+  parseByteRange,
+  srtToWebVtt,
+  findSubtitleFilesForVideo,
+  buildM3uPlaylist,
+} from './streamUtils.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1527,8 +1535,42 @@ app.post('/api/media/:id/reidentify', async (req, res) => {
         const folderVids = await collectVideoFilesInFolder(runtimeFolder, false, 3);
         primaryVideoPath = folderVids[0]?.fullPath || '';
       }
-      if (!primaryVideoPath || !isSafeNasPath(primaryVideoPath)) {
-        return res.status(400).json({ error: 'Nessun file video valido trovato per questo elemento' });
+
+      let runtimeNfoPath = item.nfoPath ? toRuntimeNasPath(item.nfoPath) : '';
+      if (runtimeNfoPath && !isSafeNasPath(runtimeNfoPath)) {
+        runtimeNfoPath = '';
+      }
+
+      // Se non abbiamo ancora trovato il file video, cerca nella stessa cartella dell'NFO un video con lo stesso stem
+      if (!primaryVideoPath && runtimeNfoPath) {
+        const nfoDir = path.dirname(runtimeNfoPath);
+        const nfoStemLower = stripMediaExtension(path.basename(runtimeNfoPath)).toLowerCase();
+        try {
+          const entries = await fs.readdir(nfoDir, { withFileTypes: true });
+          for (const entry of entries) {
+            if (!entry.isFile()) continue;
+            const ext = path.extname(entry.name).toLowerCase();
+            if (!VIDEO_EXTENSIONS.has(ext)) continue;
+            const vStem = stripMediaExtension(entry.name).toLowerCase();
+            if (vStem === nfoStemLower) {
+              primaryVideoPath = path.join(nfoDir, entry.name);
+              break;
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      if (primaryVideoPath && !isSafeNasPath(primaryVideoPath)) {
+        primaryVideoPath = '';
+      }
+
+      const writeTargetPath = primaryVideoPath || runtimeNfoPath;
+      if (!writeTargetPath) {
+        return res
+          .status(400)
+          .json({ error: 'Nessun file video o .nfo valido trovato per questo elemento' });
       }
 
       const { movieMeta } = await fetchTmdbFullDetails({
@@ -1542,21 +1584,72 @@ app.post('/api/media/:id/reidentify', async (req, res) => {
         if (item.nfoPath && path.basename(item.nfoPath).toLowerCase().includes('tvshow')) {
           await deleteFileIfSafe(item.nfoPath, deleted);
         }
-        library.items.splice(idx, 1);
       }
 
       const writeResult = await writeNovaFilesToNas({
-        videoPath: primaryVideoPath,
+        videoPath: writeTargetPath,
         type: 'movie',
         movieMeta,
       });
 
-      const updated = await upsertGeneratedMediaIntoLibrary({
-        resolvedVideoPath: primaryVideoPath,
-        type: 'movie',
-        movieMeta,
-        writeResult,
-      });
+      let updated;
+      if (primaryVideoPath) {
+        library.items.splice(idx, 1);
+        updated = await upsertGeneratedMediaIntoLibrary({
+          resolvedVideoPath: primaryVideoPath,
+          type: 'movie',
+          movieMeta,
+          writeResult,
+        });
+      } else {
+        const nfoDir = path.dirname(writeResult.nfoPath);
+        updated = {
+          id: makeId(`movie::${writeResult.nfoPath}`),
+          type: 'movie',
+          title: movieMeta.title,
+          originalTitle: movieMeta.originalTitle || '',
+          tagline: '',
+          overview: movieMeta.outline || movieMeta.overview || '',
+          rating: movieMeta.rating ? Number(movieMeta.rating) : null,
+          criticRating: null,
+          year: movieMeta.year ? Number(movieMeta.year) : null,
+          premiered: '',
+          runtime: movieMeta.runtime ? Number(movieMeta.runtime) : null,
+          mpaa: movieMeta.mpaa || '',
+          imdbId: movieMeta.imdbId || '',
+          tmdbId: movieMeta.tmdbId || '',
+          directors: movieMeta.directors || [],
+          writers: movieMeta.writers || [],
+          genres: movieMeta.genres || [],
+          studios: movieMeta.studios || [],
+          countries: [],
+          tags: [],
+          actors: movieMeta.actors || [],
+          trailers: [],
+          posterPath:
+            writeResult.posterPath && fsSync.existsSync(writeResult.posterPath)
+              ? writeResult.posterPath
+              : '',
+          fanartPath:
+            writeResult.fanartPath && fsSync.existsSync(writeResult.fanartPath)
+              ? writeResult.fanartPath
+              : '',
+          logoPath: '',
+          remotePoster: movieMeta.posterUrl || movieMeta.posters?.[0] || '',
+          remoteFanart: movieMeta.backdropUrl || movieMeta.backdrops?.[0] || '',
+          folderPath: nfoDir,
+          nfoPath: writeResult.nfoPath,
+          hasArchosNfo: true,
+          videoPath: '',
+          videoPaths: [],
+          videoFileName: '',
+          videoFormat: '',
+          dateAdded: item.dateAdded || item.fileDate || '',
+          fileTimestampMs: item.fileTimestampMs || 0,
+          fileDate: item.fileDate || '',
+        };
+        library.items[idx] = updated;
+      }
 
       updateLibraryStats();
       await saveCache(library);
@@ -1814,6 +1907,185 @@ app.get('/api/image', (req, res) => {
     if (!res.headersSent) res.status(500).end();
   });
   stream.pipe(res);
+});
+
+// Streaming HTTP Range diretto di un file video dal NAS (con supporto seek e HEAD)
+app.get('/api/stream', async (req, res) => {
+  const rawPath = req.query.path ? String(req.query.path) : '';
+  if (!rawPath) {
+    return res.status(400).send('Parametro path mancante');
+  }
+
+  const resolvedPath = toRuntimeNasPath(rawPath);
+  if (!isSafeNasPath(resolvedPath)) {
+    return res.status(403).send('Accesso negato fuori dalla cartella NAS');
+  }
+
+  const ext = path.extname(resolvedPath).toLowerCase();
+  if (!VIDEO_EXTENSIONS.has(ext)) {
+    return res.status(400).send('Formato video non supportato');
+  }
+
+  let stat;
+  try {
+    stat = await fs.stat(resolvedPath);
+    if (!stat.isFile()) {
+      return res.status(404).send('File video non trovato');
+    }
+  } catch {
+    return res.status(404).send('File video non trovato');
+  }
+
+  const fileSize = stat.size;
+  const contentType = getVideoMimeType(resolvedPath);
+  const fileName = path.basename(resolvedPath);
+  const rangeHeader = req.headers.range;
+
+  res.setHeader('Accept-Ranges', 'bytes');
+  res.setHeader('Content-Type', contentType);
+  res.setHeader(
+    'Content-Disposition',
+    `inline; filename*=UTF-8''${encodeURIComponent(fileName)}`
+  );
+  res.setHeader('Cache-Control', 'no-cache');
+
+  if (rangeHeader) {
+    const parsedRange = parseByteRange(String(rangeHeader), fileSize);
+    if (!parsedRange) {
+      res.setHeader('Content-Range', `bytes */${fileSize}`);
+      return res.status(416).end();
+    }
+
+    const { start, end } = parsedRange;
+    const chunkSize = end - start + 1;
+    res.status(206);
+    res.setHeader('Content-Range', `bytes ${start}-${end}/${fileSize}`);
+    res.setHeader('Content-Length', String(chunkSize));
+
+    if (req.method === 'HEAD') {
+      return res.end();
+    }
+
+    const stream = fsSync.createReadStream(resolvedPath, { start, end });
+    res.on('close', () => {
+      if (!stream.destroyed) stream.destroy();
+    });
+    stream.on('error', () => {
+      if (!res.headersSent) res.status(500).end();
+    });
+    return stream.pipe(res);
+  }
+
+  res.status(200);
+  res.setHeader('Content-Length', String(fileSize));
+
+  if (req.method === 'HEAD') {
+    return res.end();
+  }
+
+  const stream = fsSync.createReadStream(resolvedPath);
+  res.on('close', () => {
+    if (!stream.destroyed) stream.destroy();
+  });
+  stream.on('error', () => {
+    if (!res.headersSent) res.status(500).end();
+  });
+  return stream.pipe(res);
+});
+
+// Elenca i sottotitoli (.srt / .vtt) associati a un file video
+app.get('/api/stream/subtitles', async (req, res) => {
+  const rawPath = req.query.videoPath ? String(req.query.videoPath) : '';
+  if (!rawPath) {
+    return res.status(400).json({ error: 'Parametro videoPath mancante' });
+  }
+
+  const resolvedPath = toRuntimeNasPath(rawPath);
+  if (!isSafeNasPath(resolvedPath)) {
+    return res.status(403).json({ error: 'Accesso negato fuori dalla cartella NAS' });
+  }
+
+  const subs = await findSubtitleFilesForVideo(resolvedPath);
+  res.json({
+    tracks: subs.map((s) => ({
+      label: s.label,
+      lang: s.lang,
+      fileName: s.fileName,
+      url: `/api/stream/subtitle?path=${encodeURIComponent(s.path)}`,
+    })),
+  });
+});
+
+// Serve un file sottotitoli convertendolo al volo da .srt a WebVTT (.vtt)
+app.get('/api/stream/subtitle', async (req, res) => {
+  const rawPath = req.query.path ? String(req.query.path) : '';
+  if (!rawPath) {
+    return res.status(400).send('Parametro path mancante');
+  }
+
+  const resolvedPath = toRuntimeNasPath(rawPath);
+  if (!isSafeNasPath(resolvedPath)) {
+    return res.status(403).send('Accesso negato fuori dalla cartella NAS');
+  }
+
+  const ext = path.extname(resolvedPath).toLowerCase();
+  if (ext !== '.srt' && ext !== '.vtt') {
+    return res.status(400).send('Formato sottotitoli non supportato');
+  }
+
+  try {
+    const buf = await fs.readFile(resolvedPath);
+    let text = buf.toString('utf8');
+    if (text.includes('\uFFFD')) {
+      text = buf.toString('latin1');
+    }
+    const vtt = ext === '.srt' ? srtToWebVtt(text) : text;
+    res.setHeader('Content-Type', 'text/vtt; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    return res.send(vtt);
+  } catch {
+    return res.status(404).send('File sottotitoli non trovato');
+  }
+});
+
+// Genera una playlist .m3u scaricabile per aprire lo stream in VLC / IINA / player esterno
+app.get('/api/stream/playlist.m3u', (req, res) => {
+  const rawPath = req.query.path ? String(req.query.path) : '';
+  const customTitle = req.query.title ? String(req.query.title) : '';
+  if (!rawPath) {
+    return res.status(400).send('Parametro path mancante');
+  }
+
+  const resolvedPath = toRuntimeNasPath(rawPath);
+  if (!isSafeNasPath(resolvedPath)) {
+    return res.status(403).send('Accesso negato fuori dalla cartella NAS');
+  }
+
+  const ext = path.extname(resolvedPath).toLowerCase();
+  if (!VIDEO_EXTENSIONS.has(ext)) {
+    return res.status(400).send('Formato video non supportato');
+  }
+
+  const proto = String(req.get('x-forwarded-proto') || req.protocol || 'http').split(',')[0].trim();
+  const host = String(req.get('x-forwarded-host') || req.get('host') || `localhost:${PORT}`)
+    .split(',')[0]
+    .trim();
+  const streamUrl = `${proto}://${host}/api/stream?path=${encodeURIComponent(rawPath)}`;
+
+  const baseName = path.basename(resolvedPath, ext);
+  const safeDownloadName =
+    (customTitle || baseName).replace(/[<>:"/\\|?*\r\n]+/g, ' ').trim() || 'stream';
+  const m3u = buildM3uPlaylist({
+    title: customTitle || baseName,
+    streamUrl,
+  });
+
+  res.setHeader('Content-Type', 'audio/x-mpegurl; charset=utf-8');
+  res.setHeader(
+    'Content-Disposition',
+    `attachment; filename*=UTF-8''${encodeURIComponent(safeDownloadName + '.m3u')}`
+  );
+  return res.send(m3u);
 });
 
 async function start() {

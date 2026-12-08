@@ -26,6 +26,19 @@ import {
   Search,
   RefreshCw,
 } from 'lucide-react';
+import VideoPlayerModal from './VideoPlayerModal.jsx';
+
+function formatExtUpper(p) {
+  if (!p) return '';
+  const idx = p.lastIndexOf('.');
+  return idx !== -1 ? p.slice(idx + 1).toUpperCase() : '';
+}
+
+function buildPlaylistUrl(videoPath, title) {
+  return `/api/stream/playlist.m3u?path=${encodeURIComponent(videoPath)}&title=${encodeURIComponent(
+    title || ''
+  )}`;
+}
 
 function formatBytes(bytes) {
   if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return '';
@@ -76,6 +89,9 @@ export default function MediaDetailModal({
   const [reidentifyError, setReidentifyError] = useState('');
   const [reidentifying, setReidentifying] = useState(false);
 
+  // Active video stream modal state
+  const [activeStream, setActiveStream] = useState(null);
+
   const loadDetail = () => {
     setLoading(true);
     fetch(`/api/media/${encodeURIComponent(itemSummary.id)}`)
@@ -104,7 +120,13 @@ export default function MediaDetailModal({
     document.body.style.overflow = 'hidden';
 
     const handleKeyDown = (e) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        if (activeStream) {
+          setActiveStream(null);
+        } else {
+          onClose();
+        }
+      }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => {
@@ -112,7 +134,7 @@ export default function MediaDetailModal({
       window.removeEventListener('keydown', handleKeyDown);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [itemSummary.id, onClose]);
+  }, [itemSummary.id, onClose, Boolean(activeStream)]);
 
   if (!detail) return null;
 
@@ -888,8 +910,41 @@ export default function MediaDetailModal({
               )}
             </div>
 
-            {/* External Links (IMDb, TMDb, Trailer) */}
+            {/* Primary Stream + External Links (Play, VLC, IMDb, TMDb, Trailer) */}
             <div className="flex flex-wrap items-center gap-2 mt-4">
+              {!isTv && (videoFiles[0]?.fullPath || detail.videoPath) && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setActiveStream({
+                        videoPath: videoFiles[0]?.fullPath || detail.videoPath,
+                        title: detail.title,
+                        format:
+                          videoFiles[0]?.format ||
+                          detail.videoFormat ||
+                          formatExtUpper(videoFiles[0]?.fullPath || detail.videoPath),
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold transition-colors shadow cursor-pointer"
+                  >
+                    <Play className="w-3.5 h-3.5 fill-slate-950" />
+                    Riproduci Film
+                  </button>
+                  <a
+                    href={buildPlaylistUrl(
+                      videoFiles[0]?.fullPath || detail.videoPath,
+                      detail.title
+                    )}
+                    download
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/30 text-xs font-semibold transition-colors"
+                    title="Scarica playlist .m3u per aprire lo stream in VLC / player esterno"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    VLC (.m3u)
+                  </a>
+                </>
+              )}
               {detail.imdbId && (
                 <a
                   href={`https://www.imdb.com/title/${detail.imdbId}`}
@@ -1053,23 +1108,49 @@ export default function MediaDetailModal({
                             </div>
                           </div>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => handleCopyPath(vf.fullPath, `movie-vf-${idx}`)}
-                          className="self-end sm:self-auto inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 transition-colors cursor-pointer shrink-0"
-                        >
-                          {copiedKey === `movie-vf-${idx}` ? (
-                            <>
-                              <Check className="w-3.5 h-3.5 text-emerald-400" />
-                              Copiato
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="w-3.5 h-3.5" />
-                              Copia percorso
-                            </>
-                          )}
-                        </button>
+                        <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0 self-end sm:self-auto">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setActiveStream({
+                                videoPath: vf.fullPath,
+                                title: detail.title,
+                                subtitle: videoFiles.length > 1 ? `File #${idx + 1}` : '',
+                                format: vf.format || formatExtUpper(vf.fullPath),
+                              })
+                            }
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold transition-colors cursor-pointer"
+                          >
+                            <Play className="w-3.5 h-3.5 fill-slate-950" />
+                            Riproduci
+                          </button>
+                          <a
+                            href={buildPlaylistUrl(vf.fullPath, detail.title)}
+                            download
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-colors"
+                            title="Apri in VLC (.m3u)"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5 text-amber-400" />
+                            VLC
+                          </a>
+                          <button
+                            type="button"
+                            onClick={() => handleCopyPath(vf.fullPath, `movie-vf-${idx}`)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 transition-colors cursor-pointer"
+                          >
+                            {copiedKey === `movie-vf-${idx}` ? (
+                              <>
+                                <Check className="w-3.5 h-3.5 text-emerald-400" />
+                                Copiato
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3.5 h-3.5" />
+                                Copia percorso
+                              </>
+                            )}
+                          </button>
+                        </div>
                       </div>
                     ))
                   ) : detail.videoPath ? (
@@ -1085,23 +1166,48 @@ export default function MediaDetailModal({
                           </div>
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => handleCopyPath(detail.videoPath, 'movie-video')}
-                        className="self-end sm:self-auto inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 shrink-0 transition-colors cursor-pointer"
-                      >
-                        {copiedKey === 'movie-video' ? (
-                          <>
-                            <Check className="w-3.5 h-3.5 text-emerald-400" />
-                            Copiato
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="w-3.5 h-3.5" />
-                            Copia percorso
-                          </>
-                        )}
-                      </button>
+                      <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0 self-end sm:self-auto">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setActiveStream({
+                              videoPath: detail.videoPath,
+                              title: detail.title,
+                              format: detail.videoFormat || formatExtUpper(detail.videoPath),
+                            })
+                          }
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold transition-colors cursor-pointer"
+                        >
+                          <Play className="w-3.5 h-3.5 fill-slate-950" />
+                          Riproduci
+                        </button>
+                        <a
+                          href={buildPlaylistUrl(detail.videoPath, detail.title)}
+                          download
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-colors"
+                          title="Apri in VLC (.m3u)"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5 text-amber-400" />
+                          VLC
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyPath(detail.videoPath, 'movie-video')}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 transition-colors cursor-pointer"
+                        >
+                          {copiedKey === 'movie-video' ? (
+                            <>
+                              <Check className="w-3.5 h-3.5 text-emerald-400" />
+                              Copiato
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3.5 h-3.5" />
+                              Copia percorso
+                            </>
+                          )}
+                        </button>
+                      </div>
                     </div>
                   ) : null}
                 </div>
@@ -1138,7 +1244,31 @@ export default function MediaDetailModal({
                             </div>
                           </div>
                         </div>
-                        <div className="flex items-center justify-end gap-1.5 shrink-0">
+                        <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setActiveStream({
+                                videoPath: vf.fullPath,
+                                title: detail.title,
+                                subtitle: vf.name,
+                                format: vf.format || formatExtUpper(vf.fullPath),
+                              })
+                            }
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold cursor-pointer"
+                          >
+                            <Play className="w-3 h-3 fill-slate-950" />
+                            <span>Riproduci</span>
+                          </button>
+                          <a
+                            href={buildPlaylistUrl(vf.fullPath, `${detail.title} - ${vf.name}`)}
+                            download
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700"
+                            title="Apri in VLC (.m3u)"
+                          >
+                            <ExternalLink className="w-3 h-3" />
+                            <span>VLC</span>
+                          </a>
                           <button
                             type="button"
                             onClick={() => handleCopyPath(vf.fullPath, `tv-vf-${idx}`)}
@@ -1352,23 +1482,57 @@ export default function MediaDetailModal({
                             </span>
                           </div>
                           {ep.videoPath && (
-                            <button
-                              type="button"
-                              onClick={() => handleCopyPath(ep.videoPath, `ep-${ep.id}`)}
-                              className="self-end sm:self-auto inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 shrink-0 cursor-pointer"
-                            >
-                              {copiedKey === `ep-${ep.id}` ? (
-                                <>
-                                  <Check className="w-3 h-3 text-emerald-400" />
-                                  <span>Copiato</span>
-                                </>
-                              ) : (
-                                <>
-                                  <Copy className="w-3 h-3" />
-                                  <span>Copia percorso</span>
-                                </>
-                              )}
-                            </button>
+                            <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0 self-end sm:self-auto">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setActiveStream({
+                                    videoPath: ep.videoPath,
+                                    title: detail.title,
+                                    subtitle: `S${String(ep.season).padStart(2, '0')}E${String(
+                                      ep.episode
+                                    ).padStart(2, '0')} — ${ep.title}`,
+                                    format: formatExtUpper(ep.videoPath),
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold cursor-pointer"
+                              >
+                                <Play className="w-3 h-3 fill-slate-950" />
+                                <span>Riproduci</span>
+                              </button>
+                              <a
+                                href={buildPlaylistUrl(
+                                  ep.videoPath,
+                                  `${detail.title} S${String(ep.season).padStart(
+                                    2,
+                                    '0'
+                                  )}E${String(ep.episode).padStart(2, '0')} - ${ep.title}`
+                                )}
+                                download
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700"
+                                title="Apri in VLC (.m3u)"
+                              >
+                                <ExternalLink className="w-3 h-3" />
+                                <span>VLC</span>
+                              </a>
+                              <button
+                                type="button"
+                                onClick={() => handleCopyPath(ep.videoPath, `ep-${ep.id}`)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                              >
+                                {copiedKey === `ep-${ep.id}` ? (
+                                  <>
+                                    <Check className="w-3 h-3 text-emerald-400" />
+                                    <span>Copiato</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="w-3 h-3" />
+                                    <span>Copia percorso</span>
+                                  </>
+                                )}
+                              </button>
+                            </div>
                           )}
                         </div>
                       )}
@@ -1437,6 +1601,10 @@ export default function MediaDetailModal({
           )}
         </div>
       </div>
+
+      {activeStream && (
+        <VideoPlayerModal stream={activeStream} onClose={() => setActiveStream(null)} />
+      )}
     </div>
   );
 }

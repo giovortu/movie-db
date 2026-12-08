@@ -13,6 +13,7 @@ import {
   extractSeasonEpisodeFromPath,
   isIgnoredNfoFileName,
   isSeasonSubfolderOfParent,
+  stripMediaExtension,
 } from './mediaUtils.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -934,8 +935,7 @@ export async function writeNovaFilesToNas({
   skipShowNfo = false,
 }) {
   const dirPath = path.dirname(videoPath);
-  const ext = path.extname(videoPath);
-  const stem = path.basename(videoPath, ext);
+  const stem = stripMediaExtension(path.basename(videoPath));
   const createdFiles = [];
 
   if (type === 'movie' && movieMeta) {

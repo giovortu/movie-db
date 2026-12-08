@@ -186,3 +186,31 @@ test('writeNovaTvShowFilesToDir writes show NFO cleanly on a directory with 0 vi
     await fs.rm(nasRoot, { recursive: true, force: true });
   }
 });
+
+test('writeNovaFilesToNas handles an existing .archos.nfo path without duplicating .archos', async () => {
+  const nasRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'movdb-nfotarget-'));
+  try {
+    const nfoTarget = path.join(nasRoot, 'Fantastic Beasts.archos.nfo');
+    await writeFixture(nfoTarget, '<movie><title>Old</title></movie>');
+
+    const res = await writeNovaFilesToNas({
+      videoPath: nfoTarget,
+      type: 'movie',
+      movieMeta: {
+        title: 'Animali fantastici e dove trovarli',
+        year: 2016,
+        tmdbId: '259316',
+        outline: 'Newt Scamander...',
+      },
+    });
+
+    assert.equal(res.nfoPath, nfoTarget);
+    const entries = await fs.readdir(nasRoot);
+    assert.deepEqual(entries, ['Fantastic Beasts.archos.nfo']);
+    const content = await fs.readFile(nfoTarget, 'utf8');
+    assert.ok(content.includes('<title>Animali fantastici e dove trovarli</title>'));
+    assert.ok(content.includes('<tmdbid>259316</tmdbid>'));
+  } finally {
+    await fs.rm(nasRoot, { recursive: true, force: true });
+  }
+});
