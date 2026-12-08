@@ -101,7 +101,9 @@ export function normalizeImdbId(raw) {
 export function normalizeSeriesTitle(title = '') {
   return String(title || '')
     .toLowerCase()
-    .replace(/\s*[-–:]?\s*(season|stagione|s)\s*\d+.*$/i, '')
+    .replace(/(?:^|[\s._:-]+)(?:season|stagione|stag\.?)\s*\d+.*$/i, '')
+    .replace(/(?:^|[\s._:-]+)s\d{1,2}(?:$|[\s._-].*)$/i, '')
+    .replace(/(?:^|[\s._:-]+)\d{1,2}[°ªa]\s*stagione.*$/i, '')
     .replace(/\s+\b(19\d{2}|20\d{2})\b$/i, '')
     .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .trim();
@@ -138,21 +140,48 @@ export function isIgnoredNfoFileName(fileName) {
 }
 
 const SEASON_FOLDER_RE =
-  /^(?:(?:season|stagione|stag\.?|s|cd|disc|disk|dvd|part|parte)\s*\d+|specials?|extras?)$/i;
+  /^(?:(?:season|stagione|stag\.?|s|cd|disc|disk|dvd|part|parte)\s*\d+|\d{1,2}[°ªa]\s*stagione|specials?|extras?)(?:\s*(?:[-–([]|\(\d{4}\)).*)?$/i;
+
+const SEASON_MARKER_RE =
+  /(?:\b(?:season|stagione|stag\.?)\s*(\d{1,2})\b|\bS(\d{1,2})\b|\b(\d{1,2})[°ªa]\s*stagione\b)/i;
 
 export function isSeasonFolderName(folderName) {
   return SEASON_FOLDER_RE.test(String(folderName || '').trim());
 }
 
 /**
- * Extracts integer season number from a folder name like "Season 02", "Stagione 3", "S01", "Specials".
+ * Returns true if `folderName` is a season/disc subfolder of `parentName`, either because
+ * it's a pure season folder name ("Season 01 (2022)", "Stagione 2 - 1080p", "S01")
+ * or because it carries a season marker and shares the normalized title of `parentName`
+ * (e.g. "Breaking Bad/Breaking Bad - Season 1" or "Breaking Bad/Breaking.Bad.S01.1080p").
+ */
+export function isSeasonSubfolderOfParent(folderName, parentName = '') {
+  const trimmed = String(folderName || '').trim();
+  if (!trimmed) return false;
+  if (isSeasonFolderName(trimmed)) return true;
+
+  if (parentName && SEASON_MARKER_RE.test(trimmed)) {
+    const normChild = normalizeSeriesTitle(trimmed);
+    const normParent = normalizeSeriesTitle(parentName);
+    if (normChild && normParent && normChild === normParent) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Extracts integer season number from a folder name like "Season 02", "Stagione 3", "S01", "1a Stagione", "Specials".
  */
 export function extractSeasonFromFolderName(folderName) {
   const trimmed = String(folderName || '').trim();
   if (!trimmed) return null;
-  if (/^specials?$/i.test(trimmed)) return 0;
-  const m = trimmed.match(/^(?:season|stagione|stag\.?|s)\s*(\d{1,2})$/i);
-  if (m) return parseInt(m[1], 10);
+  if (/^specials?(?:\b.*)?$/i.test(trimmed)) return 0;
+  const m = trimmed.match(SEASON_MARKER_RE);
+  if (m) {
+    const num = m[1] || m[2] || m[3];
+    if (num) return parseInt(num, 10);
+  }
   return null;
 }
 
@@ -253,7 +282,7 @@ export function stripSeasonFolders(nasRoot, dirPath) {
       // Do not collapse a direct child of nasRoot into nasRoot itself
       break;
     }
-    if (isSeasonFolderName(path.basename(cur))) {
+    if (isSeasonSubfolderOfParent(path.basename(cur), path.basename(parent))) {
       cur = parent;
     } else {
       break;

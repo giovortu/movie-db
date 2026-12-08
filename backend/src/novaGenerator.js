@@ -12,6 +12,7 @@ import {
   stripSeasonFolders,
   extractSeasonEpisodeFromPath,
   isIgnoredNfoFileName,
+  isSeasonSubfolderOfParent,
 } from './mediaUtils.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -817,6 +818,107 @@ async function findExistingShowNfoInDir(dirPath) {
 }
 
 /**
+ * Risolve la cartella principale della Serie TV (es. salendo oltre le sottocartelle di stagione).
+ */
+export function resolveTargetShowDir(dirPath, { nasRoot = '', seriesRootDir = '' } = {}) {
+  if (seriesRootDir) {
+    return path.resolve(seriesRootDir);
+  }
+  if (nasRoot) {
+    const resolved = resolveSeriesRootFolder(nasRoot, dirPath);
+    if (path.resolve(resolved).toLowerCase() !== path.resolve(nasRoot).toLowerCase()) {
+      return resolved;
+    }
+    return path.resolve(dirPath);
+  }
+  let cur = path.resolve(dirPath);
+  while (true) {
+    const parent = path.dirname(cur);
+    if (!parent || parent === cur) break;
+    if (isSeasonSubfolderOfParent(path.basename(cur), path.basename(parent))) {
+      cur = parent;
+    } else {
+      break;
+    }
+  }
+  return cur;
+}
+
+/**
+ * Scrive il file *-tvshow.archos.nfo e le locandine principali della Serie TV nella cartella `targetDir`.
+ */
+export async function writeNovaTvShowFilesToDir({
+  targetDir,
+  showMeta,
+  season = null,
+  overwriteShowNfo = false,
+}) {
+  const createdFiles = [];
+  let resolvedShowNfoPath = '';
+  let resolvedPosterPath = '';
+  let resolvedFanartPath = '';
+
+  if (!targetDir || !showMeta || !showMeta.title) {
+    return {
+      showNfoPath: resolvedShowNfoPath,
+      posterPath: resolvedPosterPath,
+      fanartPath: resolvedFanartPath,
+      createdFiles,
+    };
+  }
+
+  const showPrefix = sanitizeFilePrefix(showMeta.title);
+  const showNfoPath = path.join(targetDir, `${showPrefix}-tvshow.archos.nfo`);
+  const showPosterPath = path.join(targetDir, `${showPrefix}-poster.archos.jpg`);
+  const showFanartPath = path.join(targetDir, `${showPrefix}-fanart.archos.jpg`);
+
+  const existingShowNfo = await findExistingShowNfoInDir(targetDir);
+  if (overwriteShowNfo || !existingShowNfo) {
+    await fs.writeFile(showNfoPath, buildNovaTvShowXml(showMeta), 'utf8');
+    createdFiles.push(showNfoPath);
+    resolvedShowNfoPath = showNfoPath;
+  } else {
+    resolvedShowNfoPath = existingShowNfo;
+  }
+
+  const posterUrl = showMeta.posterUrl || showMeta.posters?.[0] || '';
+  const backdropUrl = showMeta.backdropUrl || showMeta.backdrops?.[0] || '';
+
+  if (posterUrl && (overwriteShowNfo || !fsSync.existsSync(showPosterPath))) {
+    if (await downloadImageToFile(posterUrl, showPosterPath)) {
+      createdFiles.push(showPosterPath);
+    }
+  }
+  if (season !== null && season !== undefined && posterUrl) {
+    const seasonNumStr = String(season).padStart(2, '0');
+    const seasonPosterPath = path.join(
+      targetDir,
+      `${showPrefix}-season${seasonNumStr}.archos.jpg`
+    );
+    if (overwriteShowNfo || !fsSync.existsSync(seasonPosterPath)) {
+      if (await downloadImageToFile(posterUrl, seasonPosterPath)) {
+        createdFiles.push(seasonPosterPath);
+      }
+    }
+  }
+  if (backdropUrl && (overwriteShowNfo || !fsSync.existsSync(showFanartPath))) {
+    if (await downloadImageToFile(backdropUrl, showFanartPath)) {
+      createdFiles.push(showFanartPath);
+    }
+  }
+
+  if (fsSync.existsSync(showPosterPath)) resolvedPosterPath = showPosterPath;
+  if (fsSync.existsSync(showFanartPath)) resolvedFanartPath = showFanartPath;
+
+  return {
+    showNfoPath: resolvedShowNfoPath,
+    posterPath: resolvedPosterPath,
+    fanartPath: resolvedFanartPath,
+    createdFiles,
+  };
+}
+
+/**
  * Scrive sul NAS i file .archos.nfo e le locandine -poster.archos.jpg / -fanart.archos.jpg
  * 100% compatibili con Nova Video Player.
  */
@@ -827,6 +929,9 @@ export async function writeNovaFilesToNas({
   showMeta = null,
   episodeMeta = null,
   overwriteShowNfo = false,
+  nasRoot = '',
+  seriesRootDir = '',
+  skipShowNfo = false,
 }) {
   const dirPath = path.dirname(videoPath);
   const ext = path.extname(videoPath);
@@ -861,58 +966,47 @@ export async function writeNovaFilesToNas({
   }
 
   if (type === 'episode' && episodeMeta) {
-    // 1. Scrive <EpisodeStem>.archos.nfo
+    // 1. Scrive <EpisodeStem>.archos.nfo nella cartella dell'episodio
     const epNfoPath = path.join(dirPath, `${stem}.archos.nfo`);
     const epXml = buildNovaEpisodeXml(episodeMeta);
     await fs.writeFile(epNfoPath, epXml, 'utf8');
     createdFiles.push(epNfoPath);
 
+    const targetShowDir = resolveTargetShowDir(dirPath, { nasRoot, seriesRootDir });
     let resolvedShowNfoPath = '';
     let resolvedPosterPath = '';
     let resolvedFanartPath = '';
 
-    // 2. Se abbiamo showMeta, verifica se nella cartella esiste già un *-tvshow.archos.nfo; altrimenti crealo
-    if (showMeta && showMeta.title) {
-      const showPrefix = sanitizeFilePrefix(showMeta.title);
-      const showNfoPath = path.join(dirPath, `${showPrefix}-tvshow.archos.nfo`);
-      const showPosterPath = path.join(dirPath, `${showPrefix}-poster.archos.jpg`);
-      const showFanartPath = path.join(dirPath, `${showPrefix}-fanart.archos.jpg`);
-      const seasonNumStr = String(episodeMeta.season ?? 1).padStart(2, '0');
-      const seasonPosterPath = path.join(
-        dirPath,
-        `${showPrefix}-season${seasonNumStr}.archos.jpg`
-      );
+    // 2. Scrive *-tvshow.archos.nfo e le locandine principali nella cartella radice della Serie TV
+    if (!skipShowNfo && showMeta && showMeta.title) {
+      const showRes = await writeNovaTvShowFilesToDir({
+        targetDir: targetShowDir,
+        showMeta,
+        season: episodeMeta.season ?? 1,
+        overwriteShowNfo,
+      });
+      resolvedShowNfoPath = showRes.showNfoPath;
+      resolvedPosterPath = showRes.posterPath;
+      resolvedFanartPath = showRes.fanartPath;
+      createdFiles.push(...showRes.createdFiles);
 
-      const existingShowNfo = await findExistingShowNfoInDir(dirPath);
-      if (overwriteShowNfo || !existingShowNfo) {
-        await fs.writeFile(showNfoPath, buildNovaTvShowXml(showMeta), 'utf8');
-        createdFiles.push(showNfoPath);
-        resolvedShowNfoPath = showNfoPath;
-      } else {
-        resolvedShowNfoPath = existingShowNfo;
-      }
-
-      const posterUrl = showMeta.posterUrl || showMeta.posters?.[0] || '';
-      const backdropUrl = showMeta.backdropUrl || showMeta.backdrops?.[0] || '';
-
-      if (posterUrl && (overwriteShowNfo || !fsSync.existsSync(showPosterPath))) {
-        if (await downloadImageToFile(posterUrl, showPosterPath)) {
-          createdFiles.push(showPosterPath);
+      // Se l'episodio è in una sottocartella di stagione, salva anche la copertina della stagione nella sottocartella
+      if (path.resolve(targetShowDir).toLowerCase() !== path.resolve(dirPath).toLowerCase()) {
+        const posterUrl = showMeta.posterUrl || showMeta.posters?.[0] || '';
+        if (posterUrl) {
+          const showPrefix = sanitizeFilePrefix(showMeta.title);
+          const seasonNumStr = String(episodeMeta.season ?? 1).padStart(2, '0');
+          const subSeasonPosterPath = path.join(
+            dirPath,
+            `${showPrefix}-season${seasonNumStr}.archos.jpg`
+          );
+          if (overwriteShowNfo || !fsSync.existsSync(subSeasonPosterPath)) {
+            if (await downloadImageToFile(posterUrl, subSeasonPosterPath)) {
+              createdFiles.push(subSeasonPosterPath);
+            }
+          }
         }
       }
-      if (posterUrl && (overwriteShowNfo || !fsSync.existsSync(seasonPosterPath))) {
-        if (await downloadImageToFile(posterUrl, seasonPosterPath)) {
-          createdFiles.push(seasonPosterPath);
-        }
-      }
-      if (backdropUrl && (overwriteShowNfo || !fsSync.existsSync(showFanartPath))) {
-        if (await downloadImageToFile(backdropUrl, showFanartPath)) {
-          createdFiles.push(showFanartPath);
-        }
-      }
-
-      if (fsSync.existsSync(showPosterPath)) resolvedPosterPath = showPosterPath;
-      if (fsSync.existsSync(showFanartPath)) resolvedFanartPath = showFanartPath;
     }
 
     return {
@@ -920,7 +1014,8 @@ export async function writeNovaFilesToNas({
       showNfoPath: resolvedShowNfoPath,
       posterPath: resolvedPosterPath,
       fanartPath: resolvedFanartPath,
-      createdFiles,
+      seriesRootDir: targetShowDir,
+      createdFiles: Array.from(new Set(createdFiles)),
     };
   }
 

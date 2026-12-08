@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { scanUnmatchedVideos, writeNovaFilesToNas } from '../src/novaGenerator.js';
+import { scanNasDirectory } from '../src/scanner.js';
 
 async function writeFixture(filePath, content = '') {
   await fs.mkdir(path.dirname(filePath), { recursive: true });
@@ -59,6 +60,103 @@ test('writeNovaFilesToNas writes episode NFO and does not duplicate existing *-t
     const files = await fs.readdir(showDir);
     const showNfos = files.filter((f) => f.endsWith('-tvshow.archos.nfo'));
     assert.equal(showNfos.length, 1);
+  } finally {
+    await fs.rm(nasRoot, { recursive: true, force: true });
+  }
+});
+
+test('writeNovaFilesToNas creates overall series NFO in root series folder when episodes are in season subfolders', async () => {
+  const nasRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'movdb-seasons-'));
+  try {
+    const showDir = path.join(nasRoot, 'Breaking Bad');
+    const ep1 = path.join(showDir, 'Season 01', 'Breaking.Bad.S01E01.mkv');
+    const ep2 = path.join(showDir, 'Season 02 (2009)', 'Breaking.Bad.S02E01.mkv');
+    await writeFixture(ep1, 'v1');
+    await writeFixture(ep2, 'v2');
+
+    // Even if a stale tvshow NFO was inside Season 01, overall show NFO must be created in showDir
+    await writeFixture(
+      path.join(showDir, 'Season 01', 'Old-tvshow.archos.nfo'),
+      `<tvshow><title>Old</title></tvshow>`
+    );
+
+    const showMeta = {
+      title: 'Breaking Bad',
+      tmdbId: '1396',
+      imdbId: 'tt0903747',
+      plot: 'A chemistry teacher turns to cooking meth.',
+    };
+
+    const res1 = await writeNovaFilesToNas({
+      videoPath: ep1,
+      type: 'episode',
+      showMeta,
+      episodeMeta: {
+        title: 'Pilot',
+        showTitle: 'Breaking Bad',
+        season: 1,
+        episode: 1,
+        plot: 'Pilot plot',
+      },
+      nasRoot,
+    });
+
+    const res2 = await writeNovaFilesToNas({
+      videoPath: ep2,
+      type: 'episode',
+      showMeta,
+      episodeMeta: {
+        title: 'Seven Thirty-Seven',
+        showTitle: 'Breaking Bad',
+        season: 2,
+        episode: 1,
+        plot: 'S2E1 plot',
+      },
+      nasRoot,
+    });
+
+    const expectedOverallShowNfo = path.join(showDir, 'Breaking Bad-tvshow.archos.nfo');
+    assert.equal(res1.showNfoPath, expectedOverallShowNfo);
+    assert.equal(res2.showNfoPath, expectedOverallShowNfo);
+
+    const rootEntries = await fs.readdir(showDir);
+    assert.ok(rootEntries.includes('Breaking Bad-tvshow.archos.nfo'));
+
+    const s2Entries = await fs.readdir(path.join(showDir, 'Season 02 (2009)'));
+    assert.ok(s2Entries.includes('Breaking.Bad.S02E01.archos.nfo'));
+    assert.equal(
+      s2Entries.some((f) => f.endsWith('-tvshow.archos.nfo')),
+      false
+    );
+
+    const lib = await scanNasDirectory(nasRoot);
+    assert.equal(lib.stats.tvShowsCount, 1);
+    assert.equal(lib.items[0].nfoPath, expectedOverallShowNfo);
+    assert.equal(lib.items[0].seasonCount, 2);
+    assert.equal(lib.items[0].episodeCount, 2);
+  } finally {
+    await fs.rm(nasRoot, { recursive: true, force: true });
+  }
+});
+
+test('writeNovaFilesToNas creates overall series NFO for titled season subfolder (Show/Show - Season 1)', async () => {
+  const nasRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'movdb-titled-season-'));
+  try {
+    const showDir = path.join(nasRoot, 'Dark');
+    const ep1 = path.join(showDir, 'Dark - Season 1', 'Dark.S01E01.mkv');
+    await writeFixture(ep1, 'v1');
+
+    const res = await writeNovaFilesToNas({
+      videoPath: ep1,
+      type: 'episode',
+      showMeta: { title: 'Dark', tmdbId: '70523', plot: 'Time travel.' },
+      episodeMeta: { title: 'Secrets', showTitle: 'Dark', season: 1, episode: 1, plot: 'Ep 1' },
+      nasRoot,
+    });
+
+    assert.equal(res.showNfoPath, path.join(showDir, 'Dark-tvshow.archos.nfo'));
+    const rootEntries = await fs.readdir(showDir);
+    assert.ok(rootEntries.includes('Dark-tvshow.archos.nfo'));
   } finally {
     await fs.rm(nasRoot, { recursive: true, force: true });
   }

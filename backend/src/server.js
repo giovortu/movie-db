@@ -22,6 +22,8 @@ import {
   fetchTmdbShowDetails,
   fetchTmdbEpisodeDetails,
   writeNovaFilesToNas,
+  writeNovaTvShowFilesToDir,
+  resolveTargetShowDir,
 } from './novaGenerator.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -1261,7 +1263,13 @@ async function upsertGeneratedMediaIntoLibrary({
       if (!show.fanartPath && writeResult.fanartPath && fsSync.existsSync(writeResult.fanartPath)) {
         show.fanartPath = writeResult.fanartPath;
       }
-      if (writeResult.showNfoPath && !show.hasArchosNfo) {
+      if (
+        writeResult.showNfoPath &&
+        (!show.hasArchosNfo ||
+          !show.nfoPath ||
+          !path.basename(show.nfoPath).toLowerCase().includes('tvshow') ||
+          path.dirname(toRuntimeNasPath(show.nfoPath)).toLowerCase() !== seriesRootLower)
+      ) {
         show.nfoPath = writeResult.showNfoPath;
         show.hasArchosNfo = true;
       }
@@ -1367,6 +1375,7 @@ app.post('/api/unmatched/generate', async (req, res) => {
       movieMeta,
       showMeta,
       episodeMeta,
+      nasRoot: NAS_ROOT,
     });
 
     await upsertGeneratedMediaIntoLibrary({
@@ -1407,6 +1416,26 @@ app.post('/api/unmatched/generate-batch', async (req, res) => {
     const failedItems = [];
     let generatedCount = 0;
 
+    // Pre-crea il file *-tvshow.archos.nfo e le locandine principali una sola volta per ogni cartella radice della serie
+    const preWrittenShowDirs = new Set();
+    for (const entry of items) {
+      const resolvedVideoPath = toRuntimeNasPath(entry?.videoPath);
+      if (!resolvedVideoPath || !isSafeNasPath(resolvedVideoPath)) continue;
+      const targetShowDir = resolveTargetShowDir(path.dirname(resolvedVideoPath), {
+        nasRoot: NAS_ROOT,
+      });
+      const dirKey = path.resolve(targetShowDir).toLowerCase();
+      if (!preWrittenShowDirs.has(dirKey)) {
+        preWrittenShowDirs.add(dirKey);
+        const showRes = await writeNovaTvShowFilesToDir({
+          targetDir: targetShowDir,
+          showMeta,
+          season: Number(entry.season) || 1,
+        });
+        createdFiles.push(...showRes.createdFiles);
+      }
+    }
+
     const CONCURRENCY = 3;
     for (let i = 0; i < items.length; i += CONCURRENCY) {
       const chunk = items.slice(i, i + CONCURRENCY);
@@ -1431,6 +1460,7 @@ app.post('/api/unmatched/generate-batch', async (req, res) => {
               type: 'episode',
               showMeta,
               episodeMeta,
+              nasRoot: NAS_ROOT,
             });
             await upsertGeneratedMediaIntoLibrary({
               resolvedVideoPath,
@@ -1587,12 +1617,31 @@ app.post('/api/media/:id/reidentify', async (req, res) => {
     // Rimuovi il vecchio elemento dalla lista prima di rigenerare (evita residui con vecchio ID)
     library.items.splice(idx, 1);
 
+    // Pre-scrive il file *-tvshow.archos.nfo nella cartella radice della serie prima del loop parallelo
+    const preWrittenReidentifyDirs = new Set();
+    for (const ve of videoEntries) {
+      if (!isSafeNasPath(ve.videoPath)) continue;
+      const targetShowDir = resolveTargetShowDir(path.dirname(ve.videoPath), {
+        nasRoot: NAS_ROOT,
+      });
+      const dirKey = path.resolve(targetShowDir).toLowerCase();
+      if (!preWrittenReidentifyDirs.has(dirKey)) {
+        preWrittenReidentifyDirs.add(dirKey);
+        await writeNovaTvShowFilesToDir({
+          targetDir: targetShowDir,
+          showMeta,
+          season: ve.season,
+          overwriteShowNfo: true,
+        });
+      }
+    }
+
     let updatedShow = null;
     const CONCURRENCY = 3;
     for (let i = 0; i < videoEntries.length; i += CONCURRENCY) {
       const chunk = videoEntries.slice(i, i + CONCURRENCY);
       await Promise.all(
-        chunk.map(async (ve, chunkIdx) => {
+        chunk.map(async (ve) => {
           if (!isSafeNasPath(ve.videoPath)) return;
           const episodeMeta = await fetchTmdbEpisodeDetails({
             tmdbId: String(tmdbId),
@@ -1605,7 +1654,7 @@ app.post('/api/media/:id/reidentify', async (req, res) => {
             type: 'episode',
             showMeta,
             episodeMeta,
-            overwriteShowNfo: i === 0 && chunkIdx === 0,
+            nasRoot: NAS_ROOT,
           });
           updatedShow = await upsertGeneratedMediaIntoLibrary({
             resolvedVideoPath: ve.videoPath,

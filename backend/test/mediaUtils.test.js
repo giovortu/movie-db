@@ -4,6 +4,7 @@ import path from 'node:path';
 import {
   isIgnoredNfoFileName,
   isSeasonFolderName,
+  isSeasonSubfolderOfParent,
   extractSeasonEpisodeFromPath,
   resolveSeriesRootFolder,
   stripSeasonFolders,
@@ -115,5 +116,24 @@ test('resolveSeriesRootFolder and stripSeasonFolders handle nested categories an
   assert.equal(
     stripSeasonFolders(nasRoot, path.join(nasRoot, 'S01')),
     path.join(nasRoot, 'S01')
+  );
+});
+
+test('isSeasonSubfolderOfParent and stripSeasonFolders handle titled season subfolders safely', () => {
+  const nasRoot = path.resolve('/tmp/nas-movies');
+
+  assert.equal(isSeasonSubfolderOfParent('Season 01 (2022)', 'Breaking Bad'), true);
+  assert.equal(isSeasonSubfolderOfParent('Stagione 2 - 1080p', 'Breaking Bad'), true);
+  assert.equal(isSeasonSubfolderOfParent('Breaking Bad - Season 1', 'Breaking Bad'), true);
+  assert.equal(isSeasonSubfolderOfParent('Breaking.Bad.S01.1080p', 'Breaking Bad'), true);
+  assert.equal(isSeasonSubfolderOfParent('Breaking.Bad.S01', 'Scifi'), false);
+
+  assert.equal(
+    stripSeasonFolders(nasRoot, path.join(nasRoot, 'Breaking Bad', 'Breaking Bad - Season 1')),
+    path.join(nasRoot, 'Breaking Bad')
+  );
+  assert.equal(
+    stripSeasonFolders(nasRoot, path.join(nasRoot, 'Scifi', 'Breaking.Bad.S01')),
+    path.join(nasRoot, 'Scifi', 'Breaking.Bad.S01')
   );
 });
