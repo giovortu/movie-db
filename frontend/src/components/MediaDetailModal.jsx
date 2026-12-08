@@ -27,6 +27,11 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import VideoPlayerModal from './VideoPlayerModal.jsx';
+import {
+  buildExternalVideoUrl,
+  buildExternalSeriesUrl,
+  isAndroidBrowser,
+} from '../utils/streamLinks.js';
 
 function formatExtUpper(p) {
   if (!p) return '';
@@ -34,11 +39,7 @@ function formatExtUpper(p) {
   return idx !== -1 ? p.slice(idx + 1).toUpperCase() : '';
 }
 
-function buildPlaylistUrl(videoPath, title) {
-  return `/api/stream/playlist.m3u?path=${encodeURIComponent(videoPath)}&title=${encodeURIComponent(
-    title || ''
-  )}`;
-}
+const IS_ANDROID = isAndroidBrowser();
 
 function formatBytes(bytes) {
   if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return '';
@@ -935,26 +936,26 @@ export default function MediaDetailModal({
                     Riproduci Film
                   </button>
                   <a
-                    href={buildPlaylistUrl(
+                    href={buildExternalVideoUrl(
                       videoFiles[0]?.fullPath || detail.videoPath,
                       detail.title
                     )}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/30 text-xs font-semibold transition-colors"
-                    title="Apri playlist .m3u in VLC / player esterno"
+                    title="Apri in player esterno (VLC / Nova / MX)"
                   >
                     <ExternalLink className="w-3.5 h-3.5" />
-                    VLC (.m3u)
+                    {IS_ANDROID ? 'Apri in Player' : 'VLC (.m3u)'}
                   </a>
                 </>
               )}
               {isTv && (episodes.some((e) => e.videoPath) || videoFiles.length > 0) && (
                 <a
-                  href={`/api/stream/series/${encodeURIComponent(detail.id)}/playlist.m3u`}
+                  href={buildExternalSeriesUrl(detail.id, { title: detail.title })}
                   className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold transition-colors shadow"
-                  title="Apri playlist .m3u con tutti gli episodi della serie in VLC"
+                  title="Apri playlist della serie in player esterno (VLC / Nova / MX)"
                 >
                   <Play className="w-3.5 h-3.5 fill-slate-950" />
-                  Riproduci Serie in VLC (.m3u)
+                  {IS_ANDROID ? 'Riproduci Serie in Player' : 'Riproduci Serie in VLC (.m3u)'}
                 </a>
               )}
               {detail.imdbId && (
@@ -1137,12 +1138,12 @@ export default function MediaDetailModal({
                             Riproduci
                           </button>
                           <a
-                            href={buildPlaylistUrl(vf.fullPath, detail.title)}
+                            href={buildExternalVideoUrl(vf.fullPath, detail.title)}
                             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-colors"
-                            title="Apri in VLC (.m3u)"
+                            title="Apri in player esterno"
                           >
                             <ExternalLink className="w-3.5 h-3.5 text-amber-400" />
-                            VLC
+                            {IS_ANDROID ? 'Player' : 'VLC'}
                           </a>
                           <button
                             type="button"
@@ -1193,12 +1194,12 @@ export default function MediaDetailModal({
                           Riproduci
                         </button>
                         <a
-                          href={buildPlaylistUrl(detail.videoPath, detail.title)}
+                          href={buildExternalVideoUrl(detail.videoPath, detail.title)}
                           className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-colors"
-                          title="Apri in VLC (.m3u)"
+                          title="Apri in player esterno"
                         >
                           <ExternalLink className="w-3.5 h-3.5 text-amber-400" />
-                          VLC
+                          {IS_ANDROID ? 'Player' : 'VLC'}
                         </a>
                         <button
                           type="button"
@@ -1271,12 +1272,12 @@ export default function MediaDetailModal({
                             <span>Riproduci</span>
                           </button>
                           <a
-                            href={buildPlaylistUrl(vf.fullPath, `${detail.title} - ${vf.name}`)}
+                            href={buildExternalVideoUrl(vf.fullPath, `${detail.title} - ${vf.name}`)}
                             className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700"
-                            title="Apri in VLC (.m3u)"
+                            title="Apri in player esterno"
                           >
                             <ExternalLink className="w-3 h-3" />
-                            <span>VLC</span>
+                            <span>{IS_ANDROID ? 'Player' : 'VLC'}</span>
                           </a>
                           <button
                             type="button"
@@ -1370,14 +1371,17 @@ export default function MediaDetailModal({
                 <div className="flex flex-wrap items-center gap-2">
                   {selectedSeason !== null && seasonEpisodes.some((e) => e.videoPath) && (
                     <a
-                      href={`/api/stream/series/${encodeURIComponent(
-                        detail.id
-                      )}/playlist.m3u?season=${encodeURIComponent(selectedSeason)}`}
+                      href={buildExternalSeriesUrl(detail.id, {
+                        season: selectedSeason,
+                        title: `${detail.title} - Stagione ${selectedSeason}`,
+                      })}
                       className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/30 text-xs font-semibold shrink-0 transition-colors"
-                      title={`Apri playlist .m3u della Stagione ${selectedSeason} in VLC`}
+                      title={`Apri Stagione ${selectedSeason} in player esterno`}
                     >
                       <ExternalLink className="w-3.5 h-3.5" />
-                      Stagione {selectedSeason} in VLC (.m3u)
+                      {IS_ANDROID
+                        ? `Stagione ${selectedSeason} in Player`
+                        : `Stagione ${selectedSeason} in VLC (.m3u)`}
                     </a>
                   )}
                   {seasons.length > 0 && (
@@ -1524,7 +1528,7 @@ export default function MediaDetailModal({
                                 <span>Riproduci</span>
                               </button>
                               <a
-                                href={buildPlaylistUrl(
+                                href={buildExternalVideoUrl(
                                   ep.videoPath,
                                   `${detail.title} S${String(ep.season).padStart(
                                     2,
@@ -1532,10 +1536,10 @@ export default function MediaDetailModal({
                                   )}E${String(ep.episode).padStart(2, '0')} - ${ep.title}`
                                 )}
                                 className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700"
-                                title="Apri in VLC (.m3u)"
+                                title="Apri in player esterno"
                               >
                                 <ExternalLink className="w-3 h-3" />
-                                <span>VLC</span>
+                                <span>{IS_ANDROID ? 'Player' : 'VLC'}</span>
                               </a>
                               <button
                                 type="button"

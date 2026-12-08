@@ -9,6 +9,9 @@ import {
   Subtitles,
   Info,
 } from 'lucide-react';
+import { buildExternalVideoUrl, isAndroidBrowser } from '../utils/streamLinks.js';
+
+const IS_ANDROID = isAndroidBrowser();
 
 const BROWSER_LIMITED_FORMATS = new Set([
   'MKV',
@@ -39,9 +42,8 @@ export default function VideoPlayerModal({ stream, onClose }) {
   const isLimitedBrowserFormat = BROWSER_LIMITED_FORMATS.has(formatUpper);
 
   const streamUrl = `/api/stream?path=${encodeURIComponent(videoPath)}`;
-  const playlistUrl = `/api/stream/playlist.m3u?path=${encodeURIComponent(
-    videoPath
-  )}&title=${encodeURIComponent(displayTitle)}`;
+  const externalPlayerUrl = buildExternalVideoUrl(videoPath, displayTitle);
+  const externalPlayerLabel = IS_ANDROID ? 'Apri in Player' : 'Apri in VLC (.m3u)';
 
   useEffect(() => {
     setPlaybackError(false);
@@ -159,15 +161,15 @@ export default function VideoPlayerModal({ stream, onClose }) {
               <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5 sm:mt-0" />
               <span>
                 Il browser non supporta il codec video o audio di questo file ({formatUpper || 'file'}).
-                Usa <strong>Apri in VLC (.m3u)</strong> per riprodurlo senza limiti.
+                Usa <strong>{externalPlayerLabel}</strong> per riprodurlo senza limiti.
               </span>
             </div>
             <a
-              href={playlistUrl}
+              href={externalPlayerUrl}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold shrink-0 self-end sm:self-auto"
             >
               <ExternalLink className="w-3.5 h-3.5" />
-              Apri in VLC (.m3u)
+              {externalPlayerLabel}
             </a>
           </div>
         ) : (
@@ -176,7 +178,7 @@ export default function VideoPlayerModal({ stream, onClose }) {
               <Info className="w-3.5 h-3.5 text-amber-400 shrink-0" />
               <span>
                 I file <strong>{formatUpper}</strong> (o con audio AC3/DTS/HEVC) potrebbero non avere
-                audio o video nel browser: in tal caso usa <strong>Apri in VLC (.m3u)</strong>.
+                audio o video nel browser: in tal caso usa <strong>{externalPlayerLabel}</strong>.
               </span>
             </div>
           )
@@ -217,12 +219,12 @@ export default function VideoPlayerModal({ stream, onClose }) {
             </button>
 
             <a
-              href={playlistUrl}
+              href={externalPlayerUrl}
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold transition-colors"
-              title="Apri playlist .m3u con VLC / IINA / PotPlayer"
+              title="Apri in player esterno (VLC / Nova / MX / IINA)"
             >
               <ExternalLink className="w-3.5 h-3.5" />
-              Apri in VLC (.m3u)
+              {externalPlayerLabel}
             </a>
           </div>
         </div>
