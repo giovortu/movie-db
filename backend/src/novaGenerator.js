@@ -1302,3 +1302,134 @@ export async function writeNovaFilesToNas({
 
   throw new Error('Dati metadati non validi per la scrittura Nova Video Player');
 }
+
+const RENAME_COMPANION_SUBTITLE_RE =
+  /^(?:\.[a-z]{2,3}(?:-[a-z]{2})?)?(?:\.forced)?\.(?:srt|sub|idx|ass|ssa|vtt)$/i;
+const RENAME_COMPANION_EXACT_EXTS = new Set([
+  '.nfo',
+  '.archos.nfo',
+  '.jpg',
+  '.jpeg',
+  '.png',
+  '.webp',
+  '.archos.jpg',
+]);
+
+/**
+ * Rinomina un file video sul NAS e tutti i suoi file companion nella stessa cartella
+ * (.archos.nfo, .nfo, -poster/-fanart/-backdrop/-logo/-thumb, sottotitoli .srt/.vtt/ecc.).
+ * Preserva sempre l'estensione originale del file video.
+ */
+export async function renameMediaFileWithCompanions(oldVideoPath, rawNewName) {
+  if (!oldVideoPath || typeof oldVideoPath !== 'string') {
+    throw new Error('Percorso file video non valido');
+  }
+  const trimmedInput = String(rawNewName || '').trim();
+  if (!trimmedInput) {
+    throw new Error('Il nuovo nome del file non può essere vuoto');
+  }
+  if (/[\\/]/.test(trimmedInput) || trimmedInput === '.' || trimmedInput === '..') {
+    throw new Error('Il nome del file non può contenere separatori di percorso');
+  }
+
+  let st;
+  try {
+    st = await fs.stat(oldVideoPath);
+  } catch {
+    throw new Error('File video non trovato sul NAS');
+  }
+  if (!st.isFile()) {
+    throw new Error('Il percorso specificato non è un file');
+  }
+
+  const dirPath = path.dirname(oldVideoPath);
+  const oldBase = path.basename(oldVideoPath);
+  const oldExt = path.extname(oldBase);
+  const oldStem = oldExt ? oldBase.slice(0, -oldExt.length) : oldBase;
+
+  let newStem = trimmedInput;
+  if (oldExt && newStem.toLowerCase().endsWith(oldExt.toLowerCase())) {
+    newStem = newStem.slice(0, -oldExt.length).trim();
+  }
+  if (!newStem) {
+    throw new Error('Il nuovo nome del file non può essere vuoto');
+  }
+  if (/[<>:"/\\|?*]/.test(newStem)) {
+    throw new Error('Il nome contiene caratteri non validi (< > : " / \\ | ? *)');
+  }
+
+  const newBase = `${newStem}${oldExt}`;
+  const newVideoPath = path.join(dirPath, newBase);
+
+  if (newVideoPath === oldVideoPath) {
+    return {
+      renamed: false,
+      oldVideoPath,
+      newVideoPath,
+      oldStem,
+      newStem,
+      newFileName: newBase,
+      renamedCompanions: [],
+    };
+  }
+
+  const isCaseOnlyRename = newVideoPath.toLowerCase() === oldVideoPath.toLowerCase();
+  if (!isCaseOnlyRename && fsSync.existsSync(newVideoPath)) {
+    const err = new Error(`Esiste già un file chiamato "${newBase}" nella stessa cartella`);
+    err.statusCode = 409;
+    throw err;
+  }
+
+  await fs.rename(oldVideoPath, newVideoPath);
+
+  const renamedCompanions = [];
+  const oldStemLower = oldStem.toLowerCase();
+  try {
+    const entries = await fs.readdir(dirPath, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      if (entry.name.toLowerCase() === newBase.toLowerCase()) continue;
+      const nameLower = entry.name.toLowerCase();
+      if (!nameLower.startsWith(oldStemLower)) continue;
+
+      const suffixOriginal = entry.name.slice(oldStem.length);
+      const suffixLower = suffixOriginal.toLowerCase();
+      const isArtwork =
+        suffixLower.startsWith('-poster') ||
+        suffixLower.startsWith('-fanart') ||
+        suffixLower.startsWith('-backdrop') ||
+        suffixLower.startsWith('-landscape') ||
+        suffixLower.startsWith('-logo') ||
+        suffixLower.startsWith('-thumb');
+      const isExactCompanion = RENAME_COMPANION_EXACT_EXTS.has(suffixLower);
+      const isSubtitle = RENAME_COMPANION_SUBTITLE_RE.test(suffixLower);
+
+      if (!isArtwork && !isExactCompanion && !isSubtitle) continue;
+
+      const oldCompPath = path.join(dirPath, entry.name);
+      const newCompPath = path.join(dirPath, `${newStem}${suffixOriginal}`);
+      if (oldCompPath === newCompPath) continue;
+      const compCaseOnly = newCompPath.toLowerCase() === oldCompPath.toLowerCase();
+      if (!compCaseOnly && fsSync.existsSync(newCompPath)) continue;
+
+      try {
+        await fs.rename(oldCompPath, newCompPath);
+        renamedCompanions.push({ oldPath: oldCompPath, newPath: newCompPath });
+      } catch {
+        // ignore single companion rename failure
+      }
+    }
+  } catch {
+    // ignore readdir errors after video rename
+  }
+
+  return {
+    renamed: true,
+    oldVideoPath,
+    newVideoPath,
+    oldStem,
+    newStem,
+    newFileName: newBase,
+    renamedCompanions,
+  };
+}

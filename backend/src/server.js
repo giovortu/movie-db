@@ -29,6 +29,7 @@ import {
   writeNovaFilesToNas,
   writeNovaTvShowFilesToDir,
   resolveTargetShowDir,
+  renameMediaFileWithCompanions,
 } from './novaGenerator.js';
 import {
   getVideoMimeType,
@@ -44,6 +45,7 @@ import {
   upsertProgressEntry,
   deleteProgressEntry,
   listProgressEntries,
+  normalizeProgressKey,
 } from './progressStore.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -990,6 +992,104 @@ app.delete('/api/media/:id/video-file', async (req, res) => {
     deletedFiles,
     stats: library.stats,
   });
+});
+
+// Rinomina un file video sul NAS e i suoi file companion (.archos.nfo, .nfo, artwork, sottotitoli)
+app.post('/api/media/rename-file', async (req, res) => {
+  try {
+    const { videoPath = '', newName = '' } = req.body || {};
+    const resolvedOldPath = toRuntimeNasPath(videoPath);
+    if (!resolvedOldPath || !isSafeNasPath(resolvedOldPath)) {
+      return res.status(400).json({ error: 'Percorso file video non valido' });
+    }
+    const ext = path.extname(resolvedOldPath).toLowerCase();
+    if (!VIDEO_EXTENSIONS.has(ext)) {
+      return res.status(400).json({ error: 'Formato file video non supportato' });
+    }
+
+    const result = await renameMediaFileWithCompanions(resolvedOldPath, newName);
+
+    if (result.renamed) {
+      const pathMap = new Map();
+      pathMap.set(path.resolve(result.oldVideoPath).toLowerCase(), result.newVideoPath);
+      for (const comp of result.renamedCompanions) {
+        pathMap.set(path.resolve(comp.oldPath).toLowerCase(), comp.newPath);
+      }
+
+      const remap = (p) => {
+        if (!p) return p;
+        const key = path.resolve(toRuntimeNasPath(p)).toLowerCase();
+        return pathMap.get(key) || p;
+      };
+
+      const nowMs = Date.now();
+      for (const item of library.items) {
+        if (item.type === 'movie') {
+          const nextVideo = remap(item.videoPath);
+          if (nextVideo !== item.videoPath) {
+            item.videoPath = nextVideo;
+            item.videoFileName = path.basename(nextVideo);
+          }
+          if (Array.isArray(item.videoPaths)) {
+            item.videoPaths = item.videoPaths.map(remap);
+          }
+          item.nfoPath = remap(item.nfoPath);
+          const nextPoster = remap(item.posterPath);
+          const nextFanart = remap(item.fanartPath);
+          const nextLogo = remap(item.logoPath);
+          if (
+            nextPoster !== item.posterPath ||
+            nextFanart !== item.fanartPath ||
+            nextLogo !== item.logoPath
+          ) {
+            item.posterPath = nextPoster;
+            item.fanartPath = nextFanart;
+            item.logoPath = nextLogo;
+            item.imageVersion = nowMs;
+          }
+        } else if (item.type === 'tvshow' && Array.isArray(item.episodes)) {
+          for (const ep of item.episodes) {
+            const nextEpVideo = remap(ep.videoPath);
+            if (nextEpVideo !== ep.videoPath) {
+              ep.videoPath = nextEpVideo;
+              ep.videoFileName = path.basename(nextEpVideo);
+            }
+            ep.nfoPath = remap(ep.nfoPath);
+          }
+        }
+      }
+
+      // Migra eventuale avanzamento di visione ("Continua a guardare") al nuovo percorso
+      const oldProgressKey = normalizeProgressKey(result.oldVideoPath);
+      const rawProgressKey = normalizeProgressKey(videoPath);
+      const existingProgress = watchProgress[oldProgressKey] || watchProgress[rawProgressKey];
+      if (existingProgress) {
+        delete watchProgress[oldProgressKey];
+        delete watchProgress[rawProgressKey];
+        const newProgressKey = normalizeProgressKey(result.newVideoPath);
+        watchProgress[newProgressKey] = {
+          ...existingProgress,
+          key: newProgressKey,
+          videoPath: result.newVideoPath,
+        };
+        await saveProgress(PROGRESS_FILE, watchProgress);
+      }
+
+      await saveCache(library);
+    }
+
+    return res.json({
+      message: result.renamed
+        ? `File rinominato in "${result.newFileName}" (${result.renamedCompanions.length} file associati aggiornati).`
+        : 'Il nome del file è rimasto invariato.',
+      ...result,
+      stats: library.stats,
+    });
+  } catch (err) {
+    console.error('[RenameFile] Errore:', err);
+    const status = err.statusCode || 400;
+    return res.status(status).json({ error: err.message || 'Errore durante la rinomina del file' });
+  }
 });
 
 // Scansiona i file video non ancora associati a un file .archos.nfo valido

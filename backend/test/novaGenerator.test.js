@@ -12,6 +12,7 @@ import {
   scanUnmatchedVideos,
   writeNovaFilesToNas,
   writeNovaTvShowFilesToDir,
+  renameMediaFileWithCompanions,
 } from '../src/novaGenerator.js';
 import { parseNfoContent } from '../src/nfoParser.js';
 import { scanNasDirectory } from '../src/scanner.js';
@@ -451,6 +452,50 @@ test('normalizeManualMeta parses CSV lists, multiline actors, and standalone mov
     assert.equal(lib.items[0].year, 1979);
     assert.equal(lib.items[0].videoPath, '');
     assert.equal(lib.items[0].actors.length, 3);
+  } finally {
+    await fs.rm(nasRoot, { recursive: true, force: true });
+  }
+});
+
+test('renameMediaFileWithCompanions renames video, NFO, artwork, and subtitles while preserving extension', async () => {
+  const nasRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'movdb-rename-file-'));
+  try {
+    const dir = path.join(nasRoot, 'MovieDir');
+    const oldVideo = path.join(dir, 'Old.Movie.2020.mkv');
+    await writeFixture(oldVideo, 'video');
+    await writeFixture(path.join(dir, 'Old.Movie.2020.archos.nfo'), '<movie><title>Old</title></movie>');
+    await writeFixture(path.join(dir, 'Old.Movie.2020-poster.archos.jpg'), 'poster');
+    await writeFixture(path.join(dir, 'Old.Movie.2020-fanart.archos.jpg'), 'fanart');
+    await writeFixture(path.join(dir, 'Old.Movie.2020.it.srt'), '1\n00:00:01,000 --> 00:00:02,000\nCiao');
+    await writeFixture(path.join(dir, 'Other.Movie.mkv'), 'other');
+
+    // Reject path traversal
+    await assert.rejects(
+      () => renameMediaFileWithCompanions(oldVideo, '../Escape'),
+      /separatori di percorso/
+    );
+
+    // Reject collision with existing file
+    await assert.rejects(
+      () => renameMediaFileWithCompanions(oldVideo, 'Other.Movie'),
+      /Esiste già/
+    );
+
+    const res = await renameMediaFileWithCompanions(oldVideo, 'Clean Movie (2020)');
+    assert.equal(res.renamed, true);
+    assert.equal(res.newFileName, 'Clean Movie (2020).mkv');
+    assert.equal(res.newStem, 'Clean Movie (2020)');
+    assert.equal(res.renamedCompanions.length, 4);
+
+    const entries = (await fs.readdir(dir)).sort();
+    assert.deepEqual(entries, [
+      'Clean Movie (2020)-fanart.archos.jpg',
+      'Clean Movie (2020)-poster.archos.jpg',
+      'Clean Movie (2020).archos.nfo',
+      'Clean Movie (2020).it.srt',
+      'Clean Movie (2020).mkv',
+      'Other.Movie.mkv',
+    ]);
   } finally {
     await fs.rm(nasRoot, { recursive: true, force: true });
   }

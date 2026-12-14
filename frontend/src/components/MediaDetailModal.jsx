@@ -41,6 +41,14 @@ function formatExtUpper(p) {
   return idx !== -1 ? p.slice(idx + 1).toUpperCase() : '';
 }
 
+function splitFileBase(filePath) {
+  if (!filePath) return { stem: '', ext: '' };
+  const base = filePath.split(/[\\/]/).pop() || '';
+  const dot = base.lastIndexOf('.');
+  if (dot <= 0) return { stem: base, ext: '' };
+  return { stem: base.slice(0, dot), ext: base.slice(dot) };
+}
+
 const IS_ANDROID = isAndroidBrowser();
 
 function formatBytes(bytes) {
@@ -74,6 +82,9 @@ export default function MediaDetailModal({
   const [confirmDeleteMedia, setConfirmDeleteMedia] = useState(false);
   const [confirmDeleteEpisodeId, setConfirmDeleteEpisodeId] = useState(null);
   const [confirmDeleteVideoPath, setConfirmDeleteVideoPath] = useState(null);
+  const [renamingVideoPath, setRenamingVideoPath] = useState(null);
+  const [renameValue, setRenameValue] = useState('');
+  const [renaming, setRenaming] = useState(false);
   const [deletePhysicalFiles, setDeletePhysicalFiles] = useState(true);
   const [deleting, setDeleting] = useState(false);
   const [actionFeedback, setActionFeedback] = useState(null);
@@ -351,6 +362,46 @@ export default function MediaDetailModal({
       setActionFeedback({ type: 'error', text: err.message });
     } finally {
       setReidentifying(false);
+    }
+  };
+
+  const startRenameVideo = (videoPath) => {
+    const { stem } = splitFileBase(videoPath);
+    setConfirmDeleteVideoPath(null);
+    setRenamingVideoPath(videoPath);
+    setRenameValue(stem);
+  };
+
+  const handleConfirmRenameVideo = async (videoPath) => {
+    if (renaming || !renameValue.trim()) return;
+    setRenaming(true);
+    setActionFeedback(null);
+    try {
+      const res = await fetch('/api/media/rename-file', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ videoPath, newName: renameValue.trim() }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setActionFeedback({
+          type: 'error',
+          text: json.error || 'Errore durante la rinomina del file.',
+        });
+      } else {
+        setRenamingVideoPath(null);
+        setRenameValue('');
+        setActionFeedback({ type: 'success', text: json.message });
+        const refreshed = await fetch(`/api/media/${encodeURIComponent(detail.id)}`);
+        if (refreshed.ok) {
+          setDetail(await refreshed.json());
+        }
+        if (onChanged) await onChanged();
+      }
+    } catch (err) {
+      setActionFeedback({ type: 'error', text: err.message });
+    } finally {
+      setRenaming(false);
     }
   };
 
@@ -1215,73 +1266,122 @@ export default function MediaDetailModal({
                     videoFiles.map((vf, idx) => (
                       <div
                         key={vf.fullPath}
-                        className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 bg-slate-950/90 p-3 rounded-xl border border-slate-800"
+                        className="bg-slate-950/90 p-3 rounded-xl border border-slate-800 space-y-2"
                       >
-                        <div className="flex items-start sm:items-center gap-2.5 min-w-0">
-                          <FileVideo className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5 sm:mt-0" />
-                          <div className="min-w-0">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="text-[11px] text-slate-400 font-medium">
-                                File Video {videoFiles.length > 1 ? `#${idx + 1}` : ''}
-                              </span>
-                              {vf.format && (
-                                <span className="px-1.5 py-0.2 rounded bg-slate-800 text-amber-300 font-mono text-[10px]">
-                                  {vf.format}
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                          <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+                            <FileVideo className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5 sm:mt-0" />
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-[11px] text-slate-400 font-medium">
+                                  File Video {videoFiles.length > 1 ? `#${idx + 1}` : ''}
                                 </span>
-                              )}
-                              {vf.sizeBytes && (
-                                <span className="px-1.5 py-0.2 rounded bg-emerald-500/10 text-emerald-300 font-mono text-[10px]">
-                                  {formatBytes(vf.sizeBytes)}
-                                </span>
-                              )}
-                            </div>
-                            <div className="font-mono text-slate-100 break-all text-[11px] sm:text-xs mt-0.5">
-                              {vf.fullPath}
+                                {vf.format && (
+                                  <span className="px-1.5 py-0.2 rounded bg-slate-800 text-amber-300 font-mono text-[10px]">
+                                    {vf.format}
+                                  </span>
+                                )}
+                                {vf.sizeBytes && (
+                                  <span className="px-1.5 py-0.2 rounded bg-emerald-500/10 text-emerald-300 font-mono text-[10px]">
+                                    {formatBytes(vf.sizeBytes)}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="font-mono text-slate-100 break-all text-[11px] sm:text-xs mt-0.5">
+                                {vf.fullPath}
+                              </div>
                             </div>
                           </div>
+                          <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0 self-end sm:self-auto">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setActiveStream({
+                                  videoPath: vf.fullPath,
+                                  title: detail.title,
+                                  subtitle: videoFiles.length > 1 ? `File #${idx + 1}` : '',
+                                  format: vf.format || formatExtUpper(vf.fullPath),
+                                })
+                              }
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold transition-colors cursor-pointer"
+                            >
+                              <Play className="w-3.5 h-3.5 fill-slate-950" />
+                              Riproduci
+                            </button>
+                            <a
+                              href={buildExternalVideoUrl(vf.fullPath, detail.title)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-colors"
+                              title="Apri in player esterno"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5 text-amber-400" />
+                              {IS_ANDROID ? 'Player' : 'VLC'}
+                            </a>
+                            <button
+                              type="button"
+                              onClick={() => startRenameVideo(vf.fullPath)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 border border-indigo-500/30 transition-colors cursor-pointer"
+                              title="Rinomina il file video e i file associati (.nfo, locandine, sottotitoli)"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                              Rinomina
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleCopyPath(vf.fullPath, `movie-vf-${idx}`)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 transition-colors cursor-pointer"
+                            >
+                              {copiedKey === `movie-vf-${idx}` ? (
+                                <>
+                                  <Check className="w-3.5 h-3.5 text-emerald-400" />
+                                  Copiato
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="w-3.5 h-3.5" />
+                                  Copia percorso
+                                </>
+                              )}
+                            </button>
+                          </div>
                         </div>
-                        <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0 self-end sm:self-auto">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setActiveStream({
-                                videoPath: vf.fullPath,
-                                title: detail.title,
-                                subtitle: videoFiles.length > 1 ? `File #${idx + 1}` : '',
-                                format: vf.format || formatExtUpper(vf.fullPath),
-                              })
-                            }
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold transition-colors cursor-pointer"
+
+                        {renamingVideoPath === vf.fullPath && (
+                          <form
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              handleConfirmRenameVideo(vf.fullPath);
+                            }}
+                            className="flex flex-wrap items-center gap-2 p-2.5 rounded-lg bg-slate-900 border border-indigo-500/40 text-xs"
                           >
-                            <Play className="w-3.5 h-3.5 fill-slate-950" />
-                            Riproduci
-                          </button>
-                          <a
-                            href={buildExternalVideoUrl(vf.fullPath, detail.title)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-colors"
-                            title="Apri in player esterno"
-                          >
-                            <ExternalLink className="w-3.5 h-3.5 text-amber-400" />
-                            {IS_ANDROID ? 'Player' : 'VLC'}
-                          </a>
-                          <button
-                            type="button"
-                            onClick={() => handleCopyPath(vf.fullPath, `movie-vf-${idx}`)}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 transition-colors cursor-pointer"
-                          >
-                            {copiedKey === `movie-vf-${idx}` ? (
-                              <>
-                                <Check className="w-3.5 h-3.5 text-emerald-400" />
-                                Copiato
-                              </>
-                            ) : (
-                              <>
-                                <Copy className="w-3.5 h-3.5" />
-                                Copia percorso
-                              </>
-                            )}
-                          </button>
-                        </div>
+                            <div className="flex-1 min-w-[200px] flex items-center bg-slate-950 border border-slate-700 rounded-lg overflow-hidden">
+                              <input
+                                type="text"
+                                value={renameValue}
+                                onChange={(e) => setRenameValue(e.target.value)}
+                                className="flex-1 px-2.5 py-1.5 bg-transparent text-white font-mono focus:outline-none"
+                                placeholder="Nuovo nome file..."
+                                autoFocus
+                              />
+                              <span className="px-2 py-1.5 bg-slate-800 text-slate-400 font-mono text-[11px] border-l border-slate-700">
+                                {splitFileBase(vf.fullPath).ext}
+                              </span>
+                            </div>
+                            <button
+                              type="submit"
+                              disabled={renaming || !renameValue.trim()}
+                              className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold cursor-pointer disabled:opacity-50"
+                            >
+                              {renaming ? 'Salvataggio...' : 'Conferma'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setRenamingVideoPath(null)}
+                              className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                            >
+                              Annulla
+                            </button>
+                          </form>
+                        )}
                       </div>
                     ))
                   ) : detail.videoPath ? (
@@ -1417,6 +1517,14 @@ export default function MediaDetailModal({
                           </button>
                           <button
                             type="button"
+                            onClick={() => startRenameVideo(vf.fullPath)}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded bg-indigo-500/15 hover:bg-indigo-500/30 text-indigo-300 border border-indigo-500/30 cursor-pointer"
+                            title="Rinomina questo file video e i file associati"
+                          >
+                            <Edit3 className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => setConfirmDeleteVideoPath(vf.fullPath)}
                             className="inline-flex items-center gap-1 px-2 py-1 rounded bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 border border-rose-500/30 cursor-pointer"
                             title="Elimina questo file episodio dal NAS"
@@ -1425,6 +1533,43 @@ export default function MediaDetailModal({
                           </button>
                         </div>
                       </div>
+
+                      {renamingVideoPath === vf.fullPath && (
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            handleConfirmRenameVideo(vf.fullPath);
+                          }}
+                          className="flex flex-wrap items-center gap-2 p-2 rounded bg-slate-900 border border-indigo-500/40 text-xs"
+                        >
+                          <div className="flex-1 min-w-[180px] flex items-center bg-slate-950 border border-slate-700 rounded overflow-hidden">
+                            <input
+                              type="text"
+                              value={renameValue}
+                              onChange={(e) => setRenameValue(e.target.value)}
+                              className="flex-1 px-2 py-1 bg-transparent text-white font-mono focus:outline-none"
+                              autoFocus
+                            />
+                            <span className="px-2 py-1 bg-slate-800 text-slate-400 font-mono text-[10px] border-l border-slate-700">
+                              {splitFileBase(vf.fullPath).ext}
+                            </span>
+                          </div>
+                          <button
+                            type="submit"
+                            disabled={renaming || !renameValue.trim()}
+                            className="px-2.5 py-1 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold cursor-pointer disabled:opacity-50"
+                          >
+                            {renaming ? 'Salvataggio...' : 'Rinomina'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setRenamingVideoPath(null)}
+                            className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                          >
+                            Annulla
+                          </button>
+                        </form>
+                      )}
 
                       {confirmDeleteVideoPath === vf.fullPath && (
                         <div className="flex flex-wrap items-center justify-between gap-2 p-2 rounded bg-rose-950/60 border border-rose-500/40 text-xs">
@@ -1677,9 +1822,54 @@ export default function MediaDetailModal({
                                   </>
                                 )}
                               </button>
+                              <button
+                                type="button"
+                                onClick={() => startRenameVideo(ep.videoPath)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-indigo-500/15 hover:bg-indigo-500/30 text-indigo-300 border border-indigo-500/30 cursor-pointer"
+                                title="Rinomina il file episodio e i file associati"
+                              >
+                                <Edit3 className="w-3 h-3" />
+                                <span>Rinomina</span>
+                              </button>
                             </div>
                           )}
                         </div>
+                      )}
+                      {ep.videoPath && renamingVideoPath === ep.videoPath && (
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            handleConfirmRenameVideo(ep.videoPath);
+                          }}
+                          className="mt-2 flex flex-wrap items-center gap-2 p-2 rounded-lg bg-slate-900 border border-indigo-500/40 text-xs"
+                        >
+                          <div className="flex-1 min-w-[180px] flex items-center bg-slate-950 border border-slate-700 rounded overflow-hidden">
+                            <input
+                              type="text"
+                              value={renameValue}
+                              onChange={(e) => setRenameValue(e.target.value)}
+                              className="flex-1 px-2 py-1 bg-transparent text-white font-mono focus:outline-none"
+                              autoFocus
+                            />
+                            <span className="px-2 py-1 bg-slate-800 text-slate-400 font-mono text-[10px] border-l border-slate-700">
+                              {splitFileBase(ep.videoPath).ext}
+                            </span>
+                          </div>
+                          <button
+                            type="submit"
+                            disabled={renaming || !renameValue.trim()}
+                            className="px-2.5 py-1 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold cursor-pointer disabled:opacity-50"
+                          >
+                            {renaming ? 'Salvataggio...' : 'Conferma'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setRenamingVideoPath(null)}
+                            className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                          >
+                            Annulla
+                          </button>
+                        </form>
                       )}
                     </div>
                   ))}

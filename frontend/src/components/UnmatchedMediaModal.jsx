@@ -70,6 +70,10 @@ export default function UnmatchedMediaModal({ onClose, onCatalogUpdated, initial
   // Manual / Custom editor toggle
   const [showManualEditor, setShowManualEditor] = useState(false);
 
+  // Inline rename for active unmatched file
+  const [showRenameFile, setShowRenameFile] = useState(false);
+  const [renameFileValue, setRenameFileValue] = useState('');
+
   // Saving state
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState(null);
@@ -116,6 +120,49 @@ export default function UnmatchedMediaModal({ onClose, onCatalogUpdated, initial
     setTmdbResults([]);
     setTmdbError('');
     setShowManualEditor(false);
+    setShowRenameFile(false);
+    setRenameFileValue(item.stem || '');
+  };
+
+  const handleRenameActiveFile = async (e) => {
+    e.preventDefault();
+    if (!activeItem || !renameFileValue.trim() || saving) return;
+    setSaving(true);
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/media/rename-file', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          videoPath: activeItem.videoPath,
+          newName: renameFileValue.trim(),
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setFeedback({ type: 'error', text: json.error || 'Errore durante la rinomina del file' });
+      } else {
+        setFeedback({ type: 'success', text: json.message });
+        const oldPath = activeItem.videoPath;
+        const updatedItem = {
+          ...activeItem,
+          videoPath: json.newVideoPath || activeItem.videoPath,
+          fileName: json.newFileName || activeItem.fileName,
+          stem: json.newStem || activeItem.stem,
+        };
+        setActiveItem(updatedItem);
+        setData((prev) => ({
+          ...prev,
+          items: prev.items.map((x) => (x.videoPath === oldPath ? updatedItem : x)),
+        }));
+        setShowRenameFile(false);
+        if (onCatalogUpdated) onCatalogUpdated();
+      }
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.message });
+    } finally {
+      setSaving(false);
+    }
   };
 
   const activeManualInitialValues = useMemo(() => {
@@ -218,6 +265,7 @@ export default function UnmatchedMediaModal({ onClose, onCatalogUpdated, initial
     setTmdbResults([]);
     setTmdbError('');
     setShowManualEditor(false);
+    setShowRenameFile(false);
   };
 
   const handleGenerateBatchFromTmdb = async (tmdbId, targetItems = batchItems) => {
@@ -1017,9 +1065,23 @@ export default function UnmatchedMediaModal({ onClose, onCatalogUpdated, initial
               </div>
 
               {/* Selected File Summary */}
-              <div className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 space-y-1.5">
-                <div className="text-[11px] text-slate-400 font-semibold uppercase">
-                  File Video Selezionato
+              <div className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-[11px] text-slate-400 font-semibold uppercase">
+                    File Video Selezionato
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRenameFileValue(activeItem.stem || '');
+                      setShowRenameFile((v) => !v);
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 border border-indigo-500/30 text-[11px] font-semibold cursor-pointer"
+                    title="Rinomina questo file video e gli eventuali file associati sul NAS"
+                  >
+                    <Edit3 className="w-3 h-3" />
+                    {showRenameFile ? 'Chiudi rinomina' : 'Rinomina file'}
+                  </button>
                 </div>
                 <div className="font-mono text-xs sm:text-sm text-white break-all">
                   {activeItem.videoPath}
@@ -1027,6 +1089,41 @@ export default function UnmatchedMediaModal({ onClose, onCatalogUpdated, initial
                 <div className="text-[11px] text-emerald-400 font-mono">
                   Verrà creato: {activeItem.stem}.archos.nfo (+ poster/fanart .archos.jpg)
                 </div>
+
+                {showRenameFile && (
+                  <form
+                    onSubmit={handleRenameActiveFile}
+                    className="pt-2 border-t border-slate-800/80 flex flex-wrap items-center gap-2 text-xs"
+                  >
+                    <div className="flex-1 min-w-[200px] flex items-center bg-slate-900 border border-slate-700 rounded-lg overflow-hidden">
+                      <input
+                        type="text"
+                        value={renameFileValue}
+                        onChange={(e) => setRenameFileValue(e.target.value)}
+                        className="flex-1 px-2.5 py-1.5 bg-transparent text-white font-mono focus:outline-none"
+                        placeholder="Nuovo nome file..."
+                        autoFocus
+                      />
+                      <span className="px-2 py-1.5 bg-slate-800 text-slate-400 font-mono text-[11px] border-l border-slate-700">
+                        {activeItem.fileName.slice(activeItem.stem.length)}
+                      </span>
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={saving || !renameFileValue.trim()}
+                      className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold cursor-pointer disabled:opacity-50"
+                    >
+                      {saving ? 'Salvataggio...' : 'Conferma'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowRenameFile(false)}
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                    >
+                      Annulla
+                    </button>
+                  </form>
+                )}
               </div>
 
               {/* Quick Convert if standard .nfo already exists */}
