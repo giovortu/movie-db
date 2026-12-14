@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import {
   Search,
   LayoutGrid,
@@ -21,6 +21,8 @@ import {
   ArrowUp,
   FileQuestion,
   FilePlus2,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import MediaCard from './components/MediaCard.jsx';
 import MediaListRow from './components/MediaListRow.jsx';
@@ -71,6 +73,100 @@ export default function App() {
 
   // Scroll to top visibility
   const [showScrollTop, setShowScrollTop] = useState(false);
+
+  // Horizontal genre bar scroll state & drag support
+  const genreBarRef = useRef(null);
+  const genreDragRef = useRef({ active: false, startX: 0, startScrollLeft: 0, moved: false });
+  const [genreScroll, setGenreScroll] = useState({ left: false, right: false });
+
+  const updateGenreScroll = useCallback(() => {
+    const el = genreBarRef.current;
+    if (!el) return;
+    const left = el.scrollLeft > 2;
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
+    setGenreScroll((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
+  }, []);
+
+  useEffect(() => {
+    const el = genreBarRef.current;
+    if (!el) return;
+
+    updateGenreScroll();
+
+    const onWheel = (e) => {
+      if (el.scrollWidth <= el.clientWidth) return;
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        e.preventDefault();
+        el.scrollLeft += e.deltaY;
+      }
+    };
+
+    el.addEventListener('wheel', onWheel, { passive: false });
+    window.addEventListener('resize', updateGenreScroll);
+
+    let ro = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(updateGenreScroll);
+      ro.observe(el);
+    }
+
+    return () => {
+      el.removeEventListener('wheel', onWheel);
+      window.removeEventListener('resize', updateGenreScroll);
+      if (ro) ro.disconnect();
+    };
+  }, [facets.genres, updateGenreScroll]);
+
+  const scrollGenreBar = (direction) => {
+    const el = genreBarRef.current;
+    if (!el) return;
+    const step = Math.max(220, Math.round(el.clientWidth * 0.65));
+    el.scrollBy({ left: direction * step, behavior: 'smooth' });
+  };
+
+  const handleGenreMouseDown = (e) => {
+    if (e.button !== 0) return;
+    const el = genreBarRef.current;
+    if (!el || el.scrollWidth <= el.clientWidth) return;
+    genreDragRef.current = {
+      active: true,
+      startX: e.clientX,
+      startScrollLeft: el.scrollLeft,
+      moved: false,
+    };
+
+    const onMouseMove = (moveEvent) => {
+      if (!genreDragRef.current.active) return;
+      const dx = moveEvent.clientX - genreDragRef.current.startX;
+      if (Math.abs(dx) > 5) {
+        genreDragRef.current.moved = true;
+      }
+      if (genreDragRef.current.moved) {
+        el.scrollLeft = genreDragRef.current.startScrollLeft - dx;
+      }
+    };
+
+    const onMouseUp = () => {
+      genreDragRef.current.active = false;
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+      if (genreDragRef.current.moved) {
+        setTimeout(() => {
+          genreDragRef.current.moved = false;
+        }, 0);
+      }
+    };
+
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+  };
+
+  const handleGenreClickCapture = (e) => {
+    if (genreDragRef.current.moved) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  };
 
   useEffect(() => {
     const onScroll = () => {
@@ -542,44 +638,74 @@ export default function App() {
             </div>
           </div>
 
-          {/* Quick Genre Bar (Horizontal Touch Scroll) */}
+          {/* Quick Genre Bar (Horizontal Scroll: arrows, mouse wheel, drag, touch) */}
           {facets.genres?.length > 0 && (
-            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar -mx-1 px-1 py-0.5">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 mr-1 shrink-0">
+            <div className="flex items-center gap-1.5">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 mr-0.5 shrink-0">
                 Generi:
               </span>
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedGenre('');
-                  setVisibleCount(60);
-                }}
-                className={`px-2.5 py-1 rounded-full text-xs font-medium shrink-0 transition-colors cursor-pointer ${
-                  !selectedGenre
-                    ? 'bg-amber-500 text-slate-950 font-bold'
-                    : 'bg-slate-950 text-slate-400 hover:text-slate-200 border border-slate-800'
-                }`}
-              >
-                Tutti
-              </button>
-              {facets.genres.slice(0, 18).map((g) => (
+              {genreScroll.left && (
                 <button
-                  key={g.name}
+                  type="button"
+                  onClick={() => scrollGenreBar(-1)}
+                  aria-label="Scorri generi a sinistra"
+                  className="p-1 rounded-full bg-slate-950 hover:bg-slate-800 text-slate-300 hover:text-amber-400 border border-slate-800 shrink-0 transition-colors cursor-pointer"
+                  title="Scorri generi a sinistra"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </button>
+              )}
+              <div
+                ref={genreBarRef}
+                onScroll={updateGenreScroll}
+                onMouseDown={handleGenreMouseDown}
+                onClickCapture={handleGenreClickCapture}
+                className="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5 touch-pan-x select-none cursor-grab active:cursor-grabbing"
+              >
+                <button
                   type="button"
                   onClick={() => {
-                    setSelectedGenre(selectedGenre === g.name ? '' : g.name);
+                    setSelectedGenre('');
                     setVisibleCount(60);
                   }}
                   className={`px-2.5 py-1 rounded-full text-xs font-medium shrink-0 transition-colors cursor-pointer ${
-                    selectedGenre === g.name
+                    !selectedGenre
                       ? 'bg-amber-500 text-slate-950 font-bold'
-                      : 'bg-slate-950 hover:bg-slate-800 text-slate-300 border border-slate-800'
+                      : 'bg-slate-950 text-slate-400 hover:text-slate-200 border border-slate-800'
                   }`}
                 >
-                  {g.name}{' '}
-                  <span className="text-[10px] opacity-65">({g.count})</span>
+                  Tutti
                 </button>
-              ))}
+                {facets.genres.map((g) => (
+                  <button
+                    key={g.name}
+                    type="button"
+                    onClick={() => {
+                      setSelectedGenre(selectedGenre === g.name ? '' : g.name);
+                      setVisibleCount(60);
+                    }}
+                    className={`px-2.5 py-1 rounded-full text-xs font-medium shrink-0 transition-colors cursor-pointer ${
+                      selectedGenre === g.name
+                        ? 'bg-amber-500 text-slate-950 font-bold'
+                        : 'bg-slate-950 hover:bg-slate-800 text-slate-300 border border-slate-800'
+                    }`}
+                  >
+                    {g.name}{' '}
+                    <span className="text-[10px] opacity-65">({g.count})</span>
+                  </button>
+                ))}
+              </div>
+              {genreScroll.right && (
+                <button
+                  type="button"
+                  onClick={() => scrollGenreBar(1)}
+                  aria-label="Scorri generi a destra"
+                  className="p-1 rounded-full bg-slate-950 hover:bg-slate-800 text-slate-300 hover:text-amber-400 border border-slate-800 shrink-0 transition-colors cursor-pointer"
+                  title="Scorri generi a destra"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
           )}
 
