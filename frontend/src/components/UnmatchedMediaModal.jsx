@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import {
   X,
   FilePlus2,
@@ -13,10 +13,11 @@ import {
   Star,
   Wand2,
   Edit3,
-  Save,
   ArrowLeft,
   Layers,
+  PlusCircle,
 } from 'lucide-react';
+import ManualNfoForm from './ManualNfoForm.jsx';
 
 function parseSeasonNumber(value, fallback = 1) {
   if (value === null || value === undefined || value === '') return fallback;
@@ -36,7 +37,7 @@ function formatBytes(bytes) {
   return `${val.toFixed(idx >= 3 ? 2 : 1)} ${units[idx]}`;
 }
 
-export default function UnmatchedMediaModal({ onClose, onCatalogUpdated }) {
+export default function UnmatchedMediaModal({ onClose, onCatalogUpdated, initialMode = 'list' }) {
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState({
     tmdbConfigured: false,
@@ -46,6 +47,10 @@ export default function UnmatchedMediaModal({ onClose, onCatalogUpdated }) {
     items: [],
   });
   const [filterTab, setFilterTab] = useState('all'); // 'all' | 'missing_nfo' | 'missing_archos'
+
+  // Standalone creation mode (for movies/shows with no video file on NAS)
+  const [showStandaloneCreate, setShowStandaloneCreate] = useState(initialMode === 'create');
+  const [standaloneType, setStandaloneType] = useState('movie');
 
   // Active item being matched/edited
   const [activeItem, setActiveItem] = useState(null);
@@ -62,22 +67,8 @@ export default function UnmatchedMediaModal({ onClose, onCatalogUpdated }) {
   const [tmdbResults, setTmdbResults] = useState([]);
   const [tmdbError, setTmdbError] = useState('');
 
-  // Manual / Custom editor fields
+  // Manual / Custom editor toggle
   const [showManualEditor, setShowManualEditor] = useState(false);
-  const [manualForm, setManualForm] = useState({
-    title: '',
-    showTitle: '',
-    year: '',
-    rating: '',
-    runtime: '',
-    outline: '',
-    directors: '',
-    genres: '',
-    posterUrl: '',
-    backdropUrl: '',
-    imdbId: '',
-    tmdbId: '',
-  });
 
   // Saving state
   const [saving, setSaving] = useState(false);
@@ -113,6 +104,7 @@ export default function UnmatchedMediaModal({ onClose, onCatalogUpdated }) {
   }, [fetchUnmatched, onClose]);
 
   const selectUnmatchedItem = (item) => {
+    setShowStandaloneCreate(false);
     setBatchGroup(null);
     setBatchItems([]);
     setActiveItem(item);
@@ -124,22 +116,59 @@ export default function UnmatchedMediaModal({ onClose, onCatalogUpdated }) {
     setTmdbResults([]);
     setTmdbError('');
     setShowManualEditor(false);
+  };
 
-    const std = item.existingStdData;
-    setManualForm({
-      title: std?.title || item.parsedTitle || '',
-      showTitle: std?.showTitle || item.matchedShow?.title || item.parsedTitle || '',
-      year: std?.year || item.parsedYear || '',
+  const activeManualInitialValues = useMemo(() => {
+    if (!activeItem) return {};
+    const std = activeItem.existingStdData;
+    return {
+      title: std?.title || activeItem.parsedTitle || '',
+      originalTitle: std?.originalTitle || '',
+      tagline: std?.tagline || '',
+      showTitle: std?.showTitle || activeItem.matchedShow?.title || activeItem.parsedTitle || '',
+      year: std?.year || activeItem.parsedYear || '',
+      premiered: std?.premiered || '',
       rating: std?.rating || '',
       runtime: std?.runtime || '',
+      mpaa: std?.mpaa || '',
       outline: std?.overview || std?.plot || std?.outline || '',
-      directors: (std?.directors || []).join(', '),
-      genres: (std?.genres || []).join(', '),
+      directors: std?.directors || [],
+      writers: std?.writers || [],
+      genres: std?.genres || [],
+      studios: std?.studios || [],
+      actors: std?.actors || [],
       posterUrl: std?.remotePoster || '',
       backdropUrl: std?.remoteFanart || '',
-      imdbId: std?.imdbId || item.matchedShow?.imdbId || '',
-      tmdbId: std?.tmdbId || item.matchedShow?.tmdbId || '',
-    });
+      imdbId: std?.imdbId || activeItem.matchedShow?.imdbId || '',
+      tmdbId: std?.tmdbId || activeItem.matchedShow?.tmdbId || '',
+      season: activeItem.season ?? 1,
+      episode: activeItem.episode ?? 1,
+    };
+  }, [activeItem]);
+
+  const handleCreateStandaloneNfo = async ({ type, folderName, fileName, meta }) => {
+    if (saving) return;
+    setSaving(true);
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/media/manual-nfo', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type, folderName, fileName, meta }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setFeedback({ type: 'error', text: json.error || 'Errore durante la creazione manuale' });
+      } else {
+        setFeedback({ type: 'success', text: json.message });
+        setShowStandaloneCreate(false);
+        if (onCatalogUpdated) onCatalogUpdated();
+      }
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.message });
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleSearchTmdb = async (e) => {
@@ -299,37 +328,31 @@ export default function UnmatchedMediaModal({ onClose, onCatalogUpdated }) {
     setFeedback(null);
 
     const std = targetItem.existingStdData;
-    const safeSeason = parseSeasonNumber(seasonNum, 1);
-    const safeEpisode = Number(episodeNum) || 1;
+    const safeSeason = parseSeasonNumber(customDataOverride?.season ?? seasonNum, 1);
+    const safeEpisode = Number(customDataOverride?.episode ?? episodeNum) || 1;
 
     const payloadMeta = customDataOverride || {
-      title: manualForm.title.trim(),
+      title: std?.title || targetItem.parsedTitle || '',
       originalTitle: std?.originalTitle || '',
       tagline: std?.tagline || '',
-      showTitle: manualForm.showTitle.trim(),
-      year: manualForm.year ? parseInt(String(manualForm.year), 10) : null,
+      showTitle: std?.showTitle || targetItem.matchedShow?.title || targetItem.parsedTitle || '',
+      year: std?.year || targetItem.parsedYear || null,
       premiered: std?.premiered || '',
       aired: std?.premiered || '',
-      rating: manualForm.rating ? parseFloat(String(manualForm.rating)) : null,
-      runtime: manualForm.runtime ? parseInt(String(manualForm.runtime), 10) : null,
+      rating: std?.rating || null,
+      runtime: std?.runtime || null,
       mpaa: std?.mpaa || '',
-      outline: manualForm.outline.trim(),
-      plot: manualForm.outline.trim(),
-      directors: manualForm.directors
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean),
+      outline: std?.overview || std?.plot || std?.outline || '',
+      plot: std?.overview || std?.plot || std?.outline || '',
+      directors: std?.directors || [],
       writers: std?.writers || [],
       studios: std?.studios || [],
       actors: std?.actors || [],
-      genres: manualForm.genres
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean),
-      posterUrl: manualForm.posterUrl.trim(),
-      backdropUrl: manualForm.backdropUrl.trim(),
-      imdbId: manualForm.imdbId.trim(),
-      tmdbId: manualForm.tmdbId.trim(),
+      genres: std?.genres || [],
+      posterUrl: std?.remotePoster || '',
+      backdropUrl: std?.remoteFanart || '',
+      imdbId: std?.imdbId || targetItem.matchedShow?.imdbId || '',
+      tmdbId: std?.tmdbId || targetItem.matchedShow?.tmdbId || '',
       season: safeSeason,
       episode: safeEpisode,
     };
@@ -437,6 +460,24 @@ export default function UnmatchedMediaModal({ onClose, onCatalogUpdated }) {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setActiveItem(null);
+                setBatchGroup(null);
+                setBatchItems([]);
+                setShowStandaloneCreate((v) => !v);
+              }}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+                showStandaloneCreate
+                  ? 'bg-emerald-500 text-slate-950 border-emerald-400'
+                  : 'bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border-emerald-500/40'
+              }`}
+              title="Crea manualmente un file .archos.nfo sul NAS per un film o serie senza file video"
+            >
+              <PlusCircle className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Nuovo NFO manuale</span>
+            </button>
             <button
               type="button"
               onClick={fetchUnmatched}
@@ -549,7 +590,32 @@ export default function UnmatchedMediaModal({ onClose, onCatalogUpdated }) {
 
         {/* Body Content */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-6">
-          {loading ? (
+          {showStandaloneCreate ? (
+            <div className="space-y-4">
+              <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setShowStandaloneCreate(false)}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-400 hover:text-amber-300 cursor-pointer"
+                >
+                  <ArrowLeft className="w-4 h-4" />
+                  Torna alla lista dei file senza NFO
+                </button>
+                <span className="text-xs text-slate-400">
+                  Crea una cartella e il file <code>.archos.nfo</code> sul NAS anche senza file video
+                </span>
+              </div>
+              <ManualNfoForm
+                mode="create"
+                mediaType={standaloneType}
+                onMediaTypeChange={setStandaloneType}
+                saving={saving}
+                submitLabel="Crea .archos.nfo sul NAS"
+                onSubmit={handleCreateStandaloneNfo}
+                onCancel={() => setShowStandaloneCreate(false)}
+              />
+            </div>
+          ) : loading ? (
             <div className="py-20 flex flex-col items-center justify-center text-slate-400 gap-3">
               <RefreshCw className="w-8 h-8 animate-spin text-amber-400" />
               <p className="text-sm">
@@ -1087,7 +1153,19 @@ export default function UnmatchedMediaModal({ onClose, onCatalogUpdated }) {
                 </div>
 
                 {tmdbError && (
-                  <p className="text-xs text-rose-300 pt-1">{tmdbError}</p>
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <p className="text-xs text-rose-300">{tmdbError}</p>
+                    {!showManualEditor && (
+                      <button
+                        type="button"
+                        onClick={() => setShowManualEditor(true)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 text-xs font-semibold cursor-pointer"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        Compila NFO manualmente
+                      </button>
+                    )}
+                  </div>
                 )}
               </form>
 
@@ -1161,131 +1239,15 @@ export default function UnmatchedMediaModal({ onClose, onCatalogUpdated }) {
 
               {/* Manual Metadata Editor */}
               {showManualEditor && (
-                <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-3">
-                  <h4 className="text-xs font-bold uppercase tracking-wider text-amber-400">
-                    Compilazione Manuale File .archos.nfo (Nova Video Player)
-                  </h4>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-                    <div className="sm:col-span-2">
-                      <label className="block text-slate-400 mb-1">
-                        {mediaType === 'episode' ? 'Titolo Episodio *' : 'Titolo Film *'}
-                      </label>
-                      <input
-                        type="text"
-                        value={manualForm.title}
-                        onChange={(e) =>
-                          setManualForm({ ...manualForm, title: e.target.value })
-                        }
-                        className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-slate-400 mb-1">Anno</label>
-                      <input
-                        type="number"
-                        value={manualForm.year}
-                        onChange={(e) =>
-                          setManualForm({ ...manualForm, year: e.target.value })
-                        }
-                        className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white"
-                      />
-                    </div>
-
-                    {mediaType === 'episode' && (
-                      <div className="sm:col-span-3">
-                        <label className="block text-slate-400 mb-1">Titolo Serie TV</label>
-                        <input
-                          type="text"
-                          value={manualForm.showTitle}
-                          onChange={(e) =>
-                            setManualForm({ ...manualForm, showTitle: e.target.value })
-                          }
-                          className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white"
-                        />
-                      </div>
-                    )}
-
-                    <div>
-                      <label className="block text-slate-400 mb-1">Rating (0 - 10)</label>
-                      <input
-                        type="number"
-                        step="0.1"
-                        value={manualForm.rating}
-                        onChange={(e) =>
-                          setManualForm({ ...manualForm, rating: e.target.value })
-                        }
-                        className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-slate-400 mb-1">Durata (minuti)</label>
-                      <input
-                        type="number"
-                        value={manualForm.runtime}
-                        onChange={(e) =>
-                          setManualForm({ ...manualForm, runtime: e.target.value })
-                        }
-                        className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-slate-400 mb-1">
-                        Generi (separati da virgola)
-                      </label>
-                      <input
-                        type="text"
-                        value={manualForm.genres}
-                        onChange={(e) =>
-                          setManualForm({ ...manualForm, genres: e.target.value })
-                        }
-                        placeholder="Fantascienza, Azione"
-                        className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white"
-                      />
-                    </div>
-
-                    <div className="sm:col-span-3">
-                      <label className="block text-slate-400 mb-1">
-                        Regista / Autore (separati da virgola)
-                      </label>
-                      <input
-                        type="text"
-                        value={manualForm.directors}
-                        onChange={(e) =>
-                          setManualForm({ ...manualForm, directors: e.target.value })
-                        }
-                        className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white"
-                      />
-                    </div>
-
-                    <div className="sm:col-span-3">
-                      <label className="block text-slate-400 mb-1">Trama / Sinossi</label>
-                      <textarea
-                        rows={3}
-                        value={manualForm.outline}
-                        onChange={(e) =>
-                          setManualForm({ ...manualForm, outline: e.target.value })
-                        }
-                        className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white"
-                      />
-                    </div>
-
-                    <div className="sm:col-span-3 flex justify-end pt-2">
-                      <button
-                        type="button"
-                        disabled={saving || !manualForm.title.trim()}
-                        onClick={() => handleGenerateManualOrConvert()}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs cursor-pointer disabled:opacity-50"
-                      >
-                        <Save className="w-4 h-4" />
-                        {saving ? 'Salvataggio...' : 'Salva .archos.nfo sul NAS'}
-                      </button>
-                    </div>
-                  </div>
-                </div>
+                <ManualNfoForm
+                  mode="unmatched"
+                  mediaType={mediaType}
+                  initialValues={activeManualInitialValues}
+                  saving={saving}
+                  submitLabel="Salva .archos.nfo sul NAS"
+                  onSubmit={({ meta }) => handleGenerateManualOrConvert(meta)}
+                  onCancel={() => setShowManualEditor(false)}
+                />
               )}
             </div>
           )}

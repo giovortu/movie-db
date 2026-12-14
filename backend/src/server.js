@@ -19,6 +19,8 @@ import {
 import {
   getTmdbCredentials,
   parseSeasonNumber,
+  normalizeManualMeta,
+  sanitizeFilePrefix,
   scanUnmatchedVideos,
   searchTmdb,
   fetchTmdbFullDetails,
@@ -1358,10 +1360,11 @@ app.post('/api/unmatched/generate', async (req, res) => {
     }
 
     // Applica eventuali modifiche/campi personalizzati o usa customMeta per creazione manuale / conversione da .nfo standard
+    const normalizedCustom = customMeta ? normalizeManualMeta(customMeta) : null;
     if (type === 'movie') {
       movieMeta = {
         ...(movieMeta || {}),
-        ...(customMeta || {}),
+        ...(normalizedCustom || {}),
       };
       if (!movieMeta.title) {
         return res.status(400).json({ error: 'Il titolo del film è obbligatorio' });
@@ -1369,27 +1372,32 @@ app.post('/api/unmatched/generate', async (req, res) => {
     } else if (type === 'episode') {
       episodeMeta = {
         ...(episodeMeta || {}),
-        ...(customMeta || {}),
-        season: parseSeasonNumber(customMeta?.season ?? season ?? episodeMeta?.season, 1),
-        episode: Number(customMeta?.episode ?? episode ?? episodeMeta?.episode ?? 1),
+        ...(normalizedCustom || {}),
+        season: parseSeasonNumber(normalizedCustom?.season ?? season ?? episodeMeta?.season, 1),
+        episode: Number(normalizedCustom?.episode ?? episode ?? episodeMeta?.episode ?? 1),
       };
       if (!episodeMeta.title) {
         episodeMeta.title = `Episodio ${episodeMeta.episode}`;
       }
-      if (customMeta?.showTitle && !episodeMeta.showTitle) {
-        episodeMeta.showTitle = customMeta.showTitle;
+      if (normalizedCustom?.showTitle && !episodeMeta.showTitle) {
+        episodeMeta.showTitle = normalizedCustom.showTitle;
       }
       if (!showMeta && episodeMeta.showTitle) {
         showMeta = {
           title: episodeMeta.showTitle,
+          originalTitle: normalizedCustom?.originalTitle || '',
           plot: episodeMeta.plot || '',
           rating: episodeMeta.rating || null,
+          year: normalizedCustom?.year || null,
+          premiered: normalizedCustom?.premiered || '',
+          mpaa: normalizedCustom?.mpaa || '',
           tmdbId: episodeMeta.tmdbId || '',
           imdbId: episodeMeta.imdbId || '',
-          genres: customMeta?.genres || [],
+          genres: normalizedCustom?.genres || [],
+          studios: normalizedCustom?.studios || [],
           actors: episodeMeta.actors || [],
-          posters: customMeta?.posterUrl ? [customMeta.posterUrl] : [],
-          backdrops: customMeta?.backdropUrl ? [customMeta.backdropUrl] : [],
+          posters: normalizedCustom?.posters || [],
+          backdrops: normalizedCustom?.backdrops || [],
         };
       }
     }
@@ -1933,6 +1941,364 @@ app.post('/api/media/:id/reidentify', async (req, res) => {
   } catch (err) {
     console.error('[Reidentify] Errore:', err);
     res.status(500).json({ error: err.message || 'Errore durante la ri-identificazione' });
+  }
+});
+
+// Crea un file .archos.nfo manuale sul NAS anche per un film o serie TV senza file video esistente
+app.post('/api/media/manual-nfo', async (req, res) => {
+  try {
+    const { type = 'movie', folderName = '', fileName = '', meta = {} } = req.body || {};
+    if (!['movie', 'tvshow'].includes(type)) {
+      return res.status(400).json({ error: 'Tipo non valido (usa movie o tvshow)' });
+    }
+
+    const cleanMeta = normalizeManualMeta(meta);
+    if (!cleanMeta.title) {
+      return res.status(400).json({ error: 'Il titolo è obbligatorio' });
+    }
+
+    const rawFolder = String(folderName || '').trim();
+    const safeSegments = (
+      rawFolder || (cleanMeta.year ? `${cleanMeta.title} (${cleanMeta.year})` : cleanMeta.title)
+    )
+      .split(/[\\/]+/)
+      .map((seg) => sanitizeFilePrefix(seg))
+      .filter((seg) => seg && seg !== '.' && seg !== '..');
+
+    if (safeSegments.length === 0) {
+      return res.status(400).json({ error: 'Nome cartella non valido' });
+    }
+
+    const targetDir = path.join(NAS_ROOT, ...safeSegments);
+    if (!isSafeNasPath(targetDir)) {
+      return res.status(400).json({ error: 'Percorso cartella fuori dal NAS non consentito' });
+    }
+
+    await fs.mkdir(targetDir, { recursive: true });
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+
+    if (type === 'movie') {
+      const stem = sanitizeFilePrefix(String(fileName || '').trim() || cleanMeta.title);
+      const nfoTarget = path.join(targetDir, `${stem}.archos.nfo`);
+      const writeResult = await writeNovaFilesToNas({
+        videoPath: nfoTarget,
+        type: 'movie',
+        movieMeta: cleanMeta,
+        nasRoot: NAS_ROOT,
+      });
+
+      const newId = makeId(`movie::${writeResult.nfoPath}`);
+      const newMovie = {
+        id: newId,
+        type: 'movie',
+        title: cleanMeta.title,
+        originalTitle: cleanMeta.originalTitle,
+        tagline: cleanMeta.tagline,
+        overview: cleanMeta.outline,
+        rating: cleanMeta.rating,
+        criticRating: null,
+        year: cleanMeta.year,
+        premiered: cleanMeta.premiered,
+        runtime: cleanMeta.runtime,
+        mpaa: cleanMeta.mpaa,
+        imdbId: cleanMeta.imdbId,
+        tmdbId: cleanMeta.tmdbId,
+        directors: cleanMeta.directors,
+        writers: cleanMeta.writers,
+        genres: cleanMeta.genres,
+        studios: cleanMeta.studios,
+        countries: [],
+        tags: [],
+        actors: cleanMeta.actors,
+        trailers: [],
+        posterPath:
+          writeResult.posterPath && fsSync.existsSync(writeResult.posterPath)
+            ? writeResult.posterPath
+            : '',
+        fanartPath:
+          writeResult.fanartPath && fsSync.existsSync(writeResult.fanartPath)
+            ? writeResult.fanartPath
+            : '',
+        logoPath: '',
+        remotePoster: cleanMeta.posters[0] || '',
+        remoteFanart: cleanMeta.backdrops[0] || '',
+        imageVersion: nowMs,
+        folderPath: targetDir,
+        nfoPath: writeResult.nfoPath,
+        hasArchosNfo: true,
+        videoPath: '',
+        videoPaths: [],
+        videoFileName: '',
+        videoFormat: '',
+        dateAdded: nowIso,
+        fileTimestampMs: nowMs,
+        fileDate: nowIso,
+      };
+
+      const existingIdx = library.items.findIndex((x) => x.id === newId);
+      if (existingIdx !== -1) library.items[existingIdx] = newMovie;
+      else library.items.push(newMovie);
+
+      updateLibraryStats();
+      await saveCache(library);
+
+      return res.json({
+        message: `Scheda NFO creata manualmente per "${newMovie.title}".`,
+        item: enrichImageUrls(newMovie),
+        createdFiles: writeResult.createdFiles,
+        stats: library.stats,
+      });
+    }
+
+    // type === 'tvshow'
+    const showRes = await writeNovaTvShowFilesToDir({
+      targetDir,
+      showMeta: cleanMeta,
+      overwriteShowNfo: true,
+      nasRoot: NAS_ROOT,
+    });
+
+    const newId = makeId(`tvshow::${targetDir}`);
+    const newShow = {
+      id: newId,
+      type: 'tvshow',
+      title: cleanMeta.title,
+      originalTitle: cleanMeta.originalTitle,
+      tagline: cleanMeta.tagline,
+      overview: cleanMeta.plot,
+      rating: cleanMeta.rating,
+      criticRating: null,
+      year: cleanMeta.year,
+      premiered: cleanMeta.premiered,
+      runtime: cleanMeta.runtime,
+      mpaa: cleanMeta.mpaa,
+      imdbId: cleanMeta.imdbId,
+      tmdbId: cleanMeta.tmdbId,
+      directors: cleanMeta.directors,
+      writers: cleanMeta.writers,
+      genres: cleanMeta.genres,
+      studios: cleanMeta.studios,
+      countries: [],
+      tags: [],
+      actors: cleanMeta.actors,
+      trailers: [],
+      posterPath: showRes.posterPath || '',
+      fanartPath: showRes.fanartPath || '',
+      logoPath: '',
+      remotePoster: cleanMeta.posters[0] || '',
+      remoteFanart: cleanMeta.backdrops[0] || '',
+      imageVersion: nowMs,
+      folderPath: targetDir,
+      folderPaths: [targetDir],
+      nfoPath: showRes.showNfoPath,
+      hasArchosNfo: true,
+      dateAdded: nowIso,
+      fileTimestampMs: nowMs,
+      fileDate: nowIso,
+      episodes: [],
+      seasonCount: 0,
+      episodeCount: 0,
+    };
+
+    const existingIdx = library.items.findIndex((x) => x.id === newId);
+    if (existingIdx !== -1) {
+      newShow.episodes = library.items[existingIdx].episodes || [];
+      newShow.seasonCount = library.items[existingIdx].seasonCount || 0;
+      newShow.episodeCount = library.items[existingIdx].episodeCount || 0;
+      library.items[existingIdx] = newShow;
+    } else {
+      library.items.push(newShow);
+    }
+
+    updateLibraryStats();
+    await saveCache(library);
+
+    return res.json({
+      message: `Scheda NFO Serie TV creata manualmente per "${newShow.title}".`,
+      item: enrichImageUrls(newShow),
+      createdFiles: showRes.createdFiles,
+      stats: library.stats,
+    });
+  } catch (err) {
+    console.error('[ManualNfoCreate] Errore:', err);
+    res.status(500).json({ error: err.message || 'Errore creazione manuale file .archos.nfo' });
+  }
+});
+
+// Modifica / compila manualmente il file .archos.nfo per un elemento già presente nel catalogo
+app.post('/api/media/:id/manual-nfo', async (req, res) => {
+  try {
+    const idx = library.items.findIndex((x) => x.id === req.params.id);
+    if (idx === -1) {
+      return res.status(404).json({ error: 'Elemento non trovato' });
+    }
+
+    const item = library.items[idx];
+    const { targetType = item.type, meta = {} } = req.body || {};
+    if (!['movie', 'tvshow'].includes(targetType)) {
+      return res.status(400).json({ error: 'Tipo non valido (usa movie o tvshow)' });
+    }
+
+    const cleanMeta = normalizeManualMeta(meta);
+    if (!cleanMeta.title) {
+      return res.status(400).json({ error: 'Il titolo è obbligatorio' });
+    }
+
+    const runtimeFolder = toRuntimeNasPath(item.folderPath || '');
+    const isRootNasDir =
+      !runtimeFolder ||
+      path.resolve(runtimeFolder).toLowerCase() === path.resolve(NAS_ROOT).toLowerCase();
+    const nowMs = Date.now();
+
+    if (targetType === 'movie') {
+      let primaryVideoPath = item.videoPath ? toRuntimeNasPath(item.videoPath) : '';
+      if (primaryVideoPath && !isSafeNasPath(primaryVideoPath)) primaryVideoPath = '';
+
+      let runtimeNfoPath = item.nfoPath ? toRuntimeNasPath(item.nfoPath) : '';
+      if (runtimeNfoPath && !isSafeNasPath(runtimeNfoPath)) runtimeNfoPath = '';
+
+      let writeTargetPath = primaryVideoPath || runtimeNfoPath;
+      if (!writeTargetPath && !isRootNasDir && runtimeFolder && isSafeNasPath(runtimeFolder)) {
+        writeTargetPath = path.join(runtimeFolder, `${sanitizeFilePrefix(cleanMeta.title)}.archos.nfo`);
+      }
+      if (!writeTargetPath) {
+        return res.status(400).json({ error: 'Impossibile determinare il percorso NFO sul NAS' });
+      }
+
+      if (item.type === 'tvshow' && item.nfoPath && path.basename(item.nfoPath).toLowerCase().includes('tvshow')) {
+        await deleteFileIfSafe(item.nfoPath, []);
+      }
+
+      const writeResult = await writeNovaFilesToNas({
+        videoPath: writeTargetPath,
+        type: 'movie',
+        movieMeta: cleanMeta,
+        nasRoot: NAS_ROOT,
+      });
+
+      const updated = {
+        ...item,
+        id: makeId(`movie::${writeResult.nfoPath}`),
+        type: 'movie',
+        title: cleanMeta.title,
+        originalTitle: cleanMeta.originalTitle,
+        tagline: cleanMeta.tagline,
+        overview: cleanMeta.outline,
+        rating: cleanMeta.rating,
+        year: cleanMeta.year,
+        premiered: cleanMeta.premiered,
+        runtime: cleanMeta.runtime,
+        mpaa: cleanMeta.mpaa,
+        imdbId: cleanMeta.imdbId,
+        tmdbId: cleanMeta.tmdbId,
+        directors: cleanMeta.directors,
+        writers: cleanMeta.writers,
+        genres: cleanMeta.genres,
+        studios: cleanMeta.studios,
+        actors: cleanMeta.actors,
+        posterPath:
+          writeResult.posterPath && fsSync.existsSync(writeResult.posterPath)
+            ? writeResult.posterPath
+            : item.posterPath || '',
+        fanartPath:
+          writeResult.fanartPath && fsSync.existsSync(writeResult.fanartPath)
+            ? writeResult.fanartPath
+            : item.fanartPath || '',
+        remotePoster: cleanMeta.posters[0] || item.remotePoster || '',
+        remoteFanart: cleanMeta.backdrops[0] || item.remoteFanart || '',
+        imageVersion: nowMs,
+        folderPath: path.dirname(writeResult.nfoPath),
+        nfoPath: writeResult.nfoPath,
+        hasArchosNfo: true,
+      };
+      delete updated.episodes;
+      delete updated.seasonCount;
+      delete updated.episodeCount;
+
+      library.items[idx] = updated;
+      updateLibraryStats();
+      await saveCache(library);
+
+      return res.json({
+        message: `File .archos.nfo aggiornato manualmente per "${updated.title}".`,
+        item: enrichImageUrls(updated),
+        createdFiles: writeResult.createdFiles,
+        stats: library.stats,
+      });
+    }
+
+    // targetType === 'tvshow'
+    let targetShowDir = '';
+    if (!isRootNasDir && runtimeFolder) {
+      targetShowDir = resolveTargetShowDir(runtimeFolder, { nasRoot: NAS_ROOT });
+    } else if (item.nfoPath) {
+      targetShowDir = path.dirname(toRuntimeNasPath(item.nfoPath));
+    } else {
+      targetShowDir = NAS_ROOT;
+    }
+
+    const showRes = await writeNovaTvShowFilesToDir({
+      targetDir: targetShowDir,
+      showMeta: cleanMeta,
+      overwriteShowNfo: true,
+      nasRoot: NAS_ROOT,
+    });
+
+    const isTargetRoot =
+      path.resolve(targetShowDir).toLowerCase() === path.resolve(NAS_ROOT).toLowerCase();
+    const updatedShow = {
+      ...item,
+      id:
+        item.type === 'tvshow'
+          ? item.id
+          : makeId(
+              `tvshow::${isTargetRoot ? `root::${normalizeSeriesTitle(cleanMeta.title)}` : targetShowDir}`
+            ),
+      type: 'tvshow',
+      title: cleanMeta.title,
+      originalTitle: cleanMeta.originalTitle,
+      tagline: cleanMeta.tagline,
+      overview: cleanMeta.plot,
+      rating: cleanMeta.rating,
+      year: cleanMeta.year,
+      premiered: cleanMeta.premiered,
+      runtime: cleanMeta.runtime,
+      mpaa: cleanMeta.mpaa,
+      imdbId: cleanMeta.imdbId,
+      tmdbId: cleanMeta.tmdbId,
+      directors: cleanMeta.directors,
+      writers: cleanMeta.writers,
+      genres: cleanMeta.genres,
+      studios: cleanMeta.studios,
+      actors: cleanMeta.actors,
+      posterPath: showRes.posterPath || item.posterPath || '',
+      fanartPath: showRes.fanartPath || item.fanartPath || '',
+      remotePoster: cleanMeta.posters[0] || item.remotePoster || '',
+      remoteFanart: cleanMeta.backdrops[0] || item.remoteFanart || '',
+      imageVersion: nowMs,
+      folderPath: targetShowDir,
+      folderPaths: item.folderPaths?.length ? item.folderPaths : [targetShowDir],
+      nfoPath: showRes.showNfoPath || item.nfoPath || '',
+      hasArchosNfo: true,
+      episodes: item.type === 'tvshow' ? item.episodes || [] : [],
+      seasonCount: item.type === 'tvshow' ? item.seasonCount || 0 : 0,
+      episodeCount: item.type === 'tvshow' ? item.episodeCount || 0 : 0,
+    };
+
+    library.items[idx] = updatedShow;
+    updateLibraryStats();
+    await saveCache(library);
+
+    return res.json({
+      message: `File .archos.nfo aggiornato manualmente per "${updatedShow.title}".`,
+      item: enrichImageUrls(updatedShow),
+      createdFiles: showRes.createdFiles,
+      stats: library.stats,
+    });
+  } catch (err) {
+    console.error('[ManualNfoEdit] Errore:', err);
+    res.status(500).json({ error: err.message || 'Errore aggiornamento manuale file .archos.nfo' });
   }
 });
 

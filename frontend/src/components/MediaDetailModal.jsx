@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useMemo } from 'react';
 import {
   X,
   Star,
@@ -25,8 +25,10 @@ import {
   Wand2,
   Search,
   RefreshCw,
+  Edit3,
 } from 'lucide-react';
 import VideoPlayerModal from './VideoPlayerModal.jsx';
+import ManualNfoForm from './ManualNfoForm.jsx';
 import {
   buildExternalVideoUrl,
   buildExternalSeriesUrl,
@@ -78,6 +80,7 @@ export default function MediaDetailModal({
 
   // Re-identify / switch Movie <-> TV Show states
   const [showReidentify, setShowReidentify] = useState(false);
+  const [reidentifyMode, setReidentifyMode] = useState('tmdb'); // 'tmdb' | 'manual'
   const [reidentifyType, setReidentifyType] = useState(
     itemSummary.type === 'tvshow' ? 'tvshow' : 'movie'
   );
@@ -237,6 +240,69 @@ export default function MediaDetailModal({
       setReidentifyError(err.message);
     } finally {
       setReidentifySearching(false);
+    }
+  };
+
+  const manualEditInitialValues = useMemo(
+    () => ({
+      title: detail.title || '',
+      originalTitle: detail.originalTitle || '',
+      tagline: detail.tagline || '',
+      year: detail.year || '',
+      premiered: detail.premiered || '',
+      rating: detail.rating || '',
+      runtime: detail.runtime || '',
+      mpaa: detail.mpaa || '',
+      outline: detail.overview || '',
+      directors: detail.directors || [],
+      writers: detail.writers || [],
+      genres: detail.genres || [],
+      studios: detail.studios || [],
+      actors: detail.actors || [],
+      posterUrl: detail.remotePoster || '',
+      backdropUrl: detail.remoteFanart || '',
+      imdbId: detail.imdbId || '',
+      tmdbId: detail.tmdbId || '',
+    }),
+    [detail]
+  );
+
+  const handleSaveManualNfo = async ({ meta }) => {
+    if (reidentifying) return;
+    setReidentifying(true);
+    setActionFeedback(null);
+    try {
+      const res = await fetch(`/api/media/${encodeURIComponent(detail.id)}/manual-nfo`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          targetType: reidentifyType,
+          meta,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setActionFeedback({
+          type: 'error',
+          text: json.error || 'Errore durante il salvataggio manuale NFO.',
+        });
+      } else {
+        setShowReidentify(false);
+        setReidentifyResults([]);
+        setActionFeedback({ type: 'success', text: json.message });
+        if (json.item) {
+          setDetail(json.item);
+          fetch(`/api/media/${encodeURIComponent(json.item.id)}`)
+            .then((r) => (r.ok ? r.json() : json.item))
+            .then((full) => setDetail(full))
+            .catch(() => {});
+        }
+        if (onChanged) await onChanged();
+      }
+    } catch (err) {
+      setActionFeedback({ type: 'error', text: err.message });
+    } finally {
+      setReidentifying(false);
     }
   };
 
@@ -621,9 +687,36 @@ export default function MediaDetailModal({
           {showReidentify && (
             <div className="my-4 p-4 rounded-xl bg-slate-950/90 border border-indigo-500/40 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="text-xs font-bold uppercase tracking-wider text-indigo-300 flex items-center gap-1.5">
-                  <Wand2 className="w-4 h-4 text-indigo-400" />
-                  Ri-identifica su TMDb / Cambia tipo (Film ↔ Serie TV)
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="text-xs font-bold uppercase tracking-wider text-indigo-300 flex items-center gap-1.5">
+                    <Wand2 className="w-4 h-4 text-indigo-400" />
+                    Ri-identifica / Modifica NFO
+                  </div>
+                  <div className="flex items-center bg-slate-900 p-0.5 rounded-lg border border-slate-800 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => setReidentifyMode('tmdb')}
+                      className={`px-2.5 py-1 rounded font-semibold cursor-pointer ${
+                        reidentifyMode === 'tmdb'
+                          ? 'bg-indigo-600 text-white'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      Cerca su TMDb
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setReidentifyMode('manual')}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded font-semibold cursor-pointer ${
+                        reidentifyMode === 'manual'
+                          ? 'bg-amber-500 text-slate-950'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      <Edit3 className="w-3 h-3" />
+                      Compila NFO manualmente
+                    </button>
+                  </div>
                 </div>
                 <div className="flex items-center gap-2">
                   <div className="flex items-center bg-slate-900 p-1 rounded-lg border border-slate-800">
@@ -666,87 +759,113 @@ export default function MediaDetailModal({
                 </div>
               </div>
 
-              <form
-                onSubmit={handleSearchReidentify}
-                className="grid grid-cols-1 sm:grid-cols-12 gap-2 text-xs"
-              >
-                <div className="sm:col-span-7">
-                  <input
-                    type="text"
-                    value={reidentifyQuery}
-                    onChange={(e) => setReidentifyQuery(e.target.value)}
-                    placeholder={
-                      reidentifyType === 'tvshow' ? 'Titolo Serie TV...' : 'Titolo Film...'
-                    }
-                    className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white focus:outline-none focus:border-indigo-500"
-                  />
-                </div>
-                <div className="sm:col-span-2">
-                  <input
-                    type="number"
-                    value={reidentifyYear}
-                    onChange={(e) => setReidentifyYear(e.target.value)}
-                    placeholder="Anno"
-                    className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white focus:outline-none focus:border-indigo-500"
-                  />
-                </div>
-                <div className="sm:col-span-3">
-                  <button
-                    type="submit"
-                    disabled={reidentifySearching}
-                    className="w-full py-2 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              {reidentifyMode === 'manual' ? (
+                <ManualNfoForm
+                  mode="edit"
+                  mediaType={reidentifyType}
+                  initialValues={manualEditInitialValues}
+                  saving={reidentifying}
+                  submitLabel="Salva .archos.nfo sul NAS"
+                  onSubmit={handleSaveManualNfo}
+                  onCancel={() => setShowReidentify(false)}
+                />
+              ) : (
+                <>
+                  <form
+                    onSubmit={handleSearchReidentify}
+                    className="grid grid-cols-1 sm:grid-cols-12 gap-2 text-xs"
                   >
-                    {reidentifySearching ? (
-                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Search className="w-3.5 h-3.5" />
-                    )}
-                    {reidentifySearching ? 'Ricerca...' : 'Cerca su TMDb'}
-                  </button>
-                </div>
-              </form>
-
-              {reidentifyError && <p className="text-xs text-rose-300">{reidentifyError}</p>}
-
-              {reidentifyResults.length > 0 && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-64 overflow-y-auto pr-1">
-                  {reidentifyResults.map((r) => (
-                    <div
-                      key={r.tmdbId}
-                      className="flex gap-2.5 p-2.5 rounded-lg bg-slate-900 border border-slate-800 hover:border-indigo-500/40"
-                    >
-                      <div className="w-12 h-18 rounded bg-slate-950 overflow-hidden shrink-0 border border-slate-800">
-                        {r.posterUrl ? (
-                          <img
-                            src={r.posterUrl}
-                            alt={r.title}
-                            className="w-full h-full object-cover"
-                          />
+                    <div className="sm:col-span-7">
+                      <input
+                        type="text"
+                        value={reidentifyQuery}
+                        onChange={(e) => setReidentifyQuery(e.target.value)}
+                        placeholder={
+                          reidentifyType === 'tvshow' ? 'Titolo Serie TV...' : 'Titolo Film...'
+                        }
+                        className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white focus:outline-none focus:border-indigo-500"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <input
+                        type="number"
+                        value={reidentifyYear}
+                        onChange={(e) => setReidentifyYear(e.target.value)}
+                        placeholder="Anno"
+                        className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white focus:outline-none focus:border-indigo-500"
+                      />
+                    </div>
+                    <div className="sm:col-span-3">
+                      <button
+                        type="submit"
+                        disabled={reidentifySearching}
+                        className="w-full py-2 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        {reidentifySearching ? (
+                          <RefreshCw className="w-3.5 h-3.5 animate-spin" />
                         ) : (
-                          <div className="w-full h-full flex items-center justify-center text-slate-700">
-                            <Film className="w-4 h-4" />
-                          </div>
+                          <Search className="w-3.5 h-3.5" />
                         )}
-                      </div>
-                      <div className="flex-1 min-w-0 flex flex-col justify-between gap-1.5">
-                        <div>
-                          <div className="font-bold text-xs text-white truncate">{r.title}</div>
-                          <div className="text-[10px] text-slate-400">
-                            {r.year || '—'} • TMDb {r.tmdbId}
+                        {reidentifySearching ? 'Ricerca...' : 'Cerca su TMDb'}
+                      </button>
+                    </div>
+                  </form>
+
+                  {reidentifyError && (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs text-rose-300">{reidentifyError}</p>
+                      <button
+                        type="button"
+                        onClick={() => setReidentifyMode('manual')}
+                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 text-xs font-semibold cursor-pointer"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        Compila NFO manualmente
+                      </button>
+                    </div>
+                  )}
+
+                  {reidentifyResults.length > 0 && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-64 overflow-y-auto pr-1">
+                      {reidentifyResults.map((r) => (
+                        <div
+                          key={r.tmdbId}
+                          className="flex gap-2.5 p-2.5 rounded-lg bg-slate-900 border border-slate-800 hover:border-indigo-500/40"
+                        >
+                          <div className="w-12 h-18 rounded bg-slate-950 overflow-hidden shrink-0 border border-slate-800">
+                            {r.posterUrl ? (
+                              <img
+                                src={r.posterUrl}
+                                alt={r.title}
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              <div className="w-full h-full flex items-center justify-center text-slate-700">
+                                <Film className="w-4 h-4" />
+                              </div>
+                            )}
+                          </div>
+                          <div className="flex-1 min-w-0 flex flex-col justify-between gap-1.5">
+                            <div>
+                              <div className="font-bold text-xs text-white truncate">{r.title}</div>
+                              <div className="text-[10px] text-slate-400">
+                                {r.year || '—'} • TMDb {r.tmdbId}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={reidentifying}
+                              onClick={() => handleApplyReidentify(r.tmdbId)}
+                              className="self-end px-2.5 py-1 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-[11px] cursor-pointer disabled:opacity-50"
+                            >
+                              {reidentifying ? 'Applicazione...' : 'Applica'}
+                            </button>
                           </div>
                         </div>
-                        <button
-                          type="button"
-                          disabled={reidentifying}
-                          onClick={() => handleApplyReidentify(r.tmdbId)}
-                          className="self-end px-2.5 py-1 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-[11px] cursor-pointer disabled:opacity-50"
-                        >
-                          {reidentifying ? 'Applicazione...' : 'Applica'}
-                        </button>
-                      </div>
+                      ))}
                     </div>
-                  ))}
-                </div>
+                  )}
+                </>
               )}
             </div>
           )}

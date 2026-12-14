@@ -75,6 +75,113 @@ export function parseSeasonNumber(value, fallback = 1) {
   return Number.isFinite(num) && num >= 0 ? Math.trunc(num) : fallback;
 }
 
+function normalizeStringArray(value) {
+  if (Array.isArray(value)) {
+    return Array.from(new Set(value.map((x) => String(x || '').trim()).filter(Boolean)));
+  }
+  if (typeof value === 'string') {
+    return Array.from(
+      new Set(
+        value
+          .split(/[\r\n,]+/)
+          .map((s) => s.trim())
+          .filter(Boolean)
+      )
+    );
+  }
+  return [];
+}
+
+function normalizeActorsList(value) {
+  const out = [];
+  const seen = new Set();
+  const pushActor = (name, role = '') => {
+    const cleanName = String(name || '').trim();
+    if (!cleanName) return;
+    const key = cleanName.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({ name: cleanName, role: String(role || '').trim() });
+  };
+
+  if (Array.isArray(value)) {
+    for (const a of value) {
+      if (typeof a === 'string') {
+        const m = a.match(/^(.+?)(?:\s*[-–]\s*|\s*\()([^)]+)\)?$/);
+        if (m) pushActor(m[1], m[2]);
+        else pushActor(a, '');
+      } else if (a && typeof a === 'object') {
+        pushActor(a.name, a.role || '');
+      }
+    }
+  } else if (typeof value === 'string') {
+    for (const line of value.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      const m = trimmed.match(/^(.+?)(?:\s+[-–]\s+|\s*\()([^)]+)\)?$/);
+      if (m) pushActor(m[1], m[2]);
+      else pushActor(trimmed, '');
+    }
+  }
+  return out;
+}
+
+/**
+ * Normalizza i campi inseriti manualmente dall'utente per generare un file .archos.nfo completo e valido.
+ */
+export function normalizeManualMeta(raw = {}) {
+  const title = String(raw.title || '').trim();
+  const originalTitle = String(raw.originalTitle || '').trim();
+  const tagline = String(raw.tagline || '').trim();
+  const showTitle = String(raw.showTitle || '').trim();
+  const yearNum = raw.year !== undefined && raw.year !== null && raw.year !== '' ? parseInt(String(raw.year), 10) : null;
+  const year = Number.isFinite(yearNum) && yearNum > 1880 ? yearNum : null;
+  const premiered = String(raw.premiered || '').trim();
+  const aired = String(raw.aired || premiered || '').trim();
+  const ratingNum = raw.rating !== undefined && raw.rating !== null && raw.rating !== '' ? parseFloat(String(raw.rating)) : null;
+  const rating = Number.isFinite(ratingNum) && ratingNum > 0 ? Math.round(ratingNum * 10) / 10 : null;
+  const runtimeNum = raw.runtime !== undefined && raw.runtime !== null && raw.runtime !== '' ? parseInt(String(raw.runtime), 10) : null;
+  const runtime = Number.isFinite(runtimeNum) && runtimeNum > 0 ? runtimeNum : null;
+  const mpaa = String(raw.mpaa || '').trim();
+  const synopsis = String(raw.outline || raw.plot || raw.overview || '').trim();
+  const imdbId = String(raw.imdbId || '').trim();
+  const tmdbId = String(raw.tmdbId || '').trim();
+  const posterUrl = String(raw.posterUrl || '').trim();
+  const backdropUrl = String(raw.backdropUrl || '').trim();
+  const posters = Array.isArray(raw.posters) && raw.posters.length > 0 ? raw.posters : posterUrl ? [posterUrl] : [];
+  const backdrops =
+    Array.isArray(raw.backdrops) && raw.backdrops.length > 0 ? raw.backdrops : backdropUrl ? [backdropUrl] : [];
+
+  return {
+    title,
+    originalTitle,
+    tagline,
+    showTitle,
+    year,
+    premiered,
+    aired,
+    rating,
+    runtime,
+    mpaa,
+    outline: synopsis,
+    plot: synopsis,
+    overview: synopsis,
+    imdbId,
+    tmdbId,
+    directors: normalizeStringArray(raw.directors),
+    writers: normalizeStringArray(raw.writers),
+    genres: normalizeStringArray(raw.genres),
+    studios: normalizeStringArray(raw.studios),
+    actors: normalizeActorsList(raw.actors),
+    posterUrl,
+    backdropUrl,
+    posters,
+    backdrops,
+    season: raw.season !== undefined ? parseSeasonNumber(raw.season, 1) : undefined,
+    episode: raw.episode !== undefined && raw.episode !== '' ? Number(raw.episode) || 1 : undefined,
+  };
+}
+
 const HTTP_TIMEOUT_MS = 15000;
 
 /**
@@ -912,7 +1019,7 @@ async function downloadImageToFile(url, targetPath) {
   }
 }
 
-function sanitizeFilePrefix(name) {
+export function sanitizeFilePrefix(name) {
   return name.replace(/[<>:"/\\|?*]/g, '').trim() || 'Show';
 }
 

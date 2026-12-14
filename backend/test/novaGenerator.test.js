@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   parseSeasonNumber,
+  normalizeManualMeta,
   buildNovaMovieXml,
   buildNovaTvShowXml,
   buildNovaEpisodeXml,
@@ -393,6 +394,63 @@ test('scanUnmatchedVideos ignores Sample.mkv and does not bleed root *-tvshow.ar
     assert.equal(unmatched[0].parsedTitle, 'Haxan');
     assert.equal(unmatched[0].parsedYear, 1922);
     assert.equal(unmatched[0].matchedShow, null);
+  } finally {
+    await fs.rm(nasRoot, { recursive: true, force: true });
+  }
+});
+
+test('normalizeManualMeta parses CSV lists, multiline actors, and standalone movie NFO scans cleanly', async () => {
+  const meta = normalizeManualMeta({
+    title: 'Obscure Indie Film',
+    originalTitle: 'Obscure Indie Original',
+    tagline: 'Not on TMDb',
+    year: '1979',
+    premiered: '1979-10-12',
+    rating: '8.25',
+    runtime: '98',
+    mpaa: 'VM14',
+    outline: 'A rare film with no TMDb entry.',
+    directors: 'Director A, Director B, Director A',
+    writers: 'Writer X, Writer Y',
+    genres: 'Dramma, Horror',
+    studios: 'Indie Studio',
+    actors: 'Mario Rossi - Protagonista\nGiulia Bianchi (Antagonista)\nSolo Nome',
+    imdbId: 'tt0099999',
+  });
+
+  assert.equal(meta.year, 1979);
+  assert.equal(meta.rating, 8.3);
+  assert.equal(meta.runtime, 98);
+  assert.deepEqual(meta.directors, ['Director A', 'Director B']);
+  assert.deepEqual(meta.writers, ['Writer X', 'Writer Y']);
+  assert.deepEqual(meta.genres, ['Dramma', 'Horror']);
+  assert.deepEqual(meta.studios, ['Indie Studio']);
+  assert.deepEqual(meta.actors, [
+    { name: 'Mario Rossi', role: 'Protagonista' },
+    { name: 'Giulia Bianchi', role: 'Antagonista' },
+    { name: 'Solo Nome', role: '' },
+  ]);
+
+  const nasRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'movdb-manual-nfo-'));
+  try {
+    const movieDir = path.join(nasRoot, 'Obscure Indie Film (1979)');
+    await fs.mkdir(movieDir, { recursive: true });
+    const nfoTarget = path.join(movieDir, 'Obscure Indie Film.archos.nfo');
+    const writeRes = await writeNovaFilesToNas({
+      videoPath: nfoTarget,
+      type: 'movie',
+      movieMeta: meta,
+      nasRoot,
+    });
+    assert.equal(writeRes.nfoPath, nfoTarget);
+
+    const lib = await scanNasDirectory(nasRoot);
+    assert.equal(lib.stats.moviesCount, 1);
+    assert.equal(lib.items[0].title, 'Obscure Indie Film');
+    assert.equal(lib.items[0].originalTitle, 'Obscure Indie Original');
+    assert.equal(lib.items[0].year, 1979);
+    assert.equal(lib.items[0].videoPath, '');
+    assert.equal(lib.items[0].actors.length, 3);
   } finally {
     await fs.rm(nasRoot, { recursive: true, force: true });
   }

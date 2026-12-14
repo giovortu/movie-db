@@ -20,6 +20,7 @@ import {
   CheckCircle2,
   ArrowUp,
   FileQuestion,
+  FilePlus2,
 } from 'lucide-react';
 import MediaCard from './components/MediaCard.jsx';
 import MediaListRow from './components/MediaListRow.jsx';
@@ -62,6 +63,7 @@ export default function App() {
   // Active modal item
   const [selectedItem, setSelectedItem] = useState(null);
   const [showUnmatchedModal, setShowUnmatchedModal] = useState(false);
+  const [unmatchedInitialMode, setUnmatchedInitialMode] = useState('list');
 
   // Fix series state
   const [fixingSeries, setFixingSeries] = useState(false);
@@ -275,7 +277,23 @@ export default function App() {
           <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
             <button
               type="button"
-              onClick={() => setShowUnmatchedModal(true)}
+              onClick={() => {
+                setUnmatchedInitialMode('create');
+                setShowUnmatchedModal(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-2 rounded-xl text-xs font-semibold border bg-emerald-500/15 hover:bg-emerald-500/25 active:bg-emerald-500/35 text-emerald-300 border-emerald-500/40 transition-all cursor-pointer"
+              title="Crea manualmente una scheda .archos.nfo per un film o serie TV senza file video"
+            >
+              <FilePlus2 className="w-3.5 h-3.5 shrink-0 text-emerald-400" />
+              <span>Nuovo NFO</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setUnmatchedInitialMode('list');
+                setShowUnmatchedModal(true);
+              }}
               className="inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-2 rounded-xl text-xs font-semibold border bg-amber-500/15 hover:bg-amber-500/25 active:bg-amber-500/35 text-amber-300 border-amber-500/40 transition-all cursor-pointer"
               title="Scansiona file video senza .archos.nfo e genera scheda compatibile Nova Video Player"
             >
@@ -908,8 +926,9 @@ export default function App() {
       {/* Unmatched Media & Nova Video Player NFO Generator Modal */}
       {showUnmatchedModal && (
         <UnmatchedMediaModal
+          initialMode={unmatchedInitialMode}
           onClose={() => setShowUnmatchedModal(false)}
-          onChanged={async () => {
+          onCatalogUpdated={async () => {
             await Promise.all([fetchStatusAndFacets(), fetchMedia()]);
           }}
         />
