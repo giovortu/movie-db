@@ -12,6 +12,7 @@ import {
   stripSeasonFolders,
   extractSeasonEpisodeFromPath,
   isIgnoredNfoFileName,
+  isSampleVideoFileName,
   isSeasonSubfolderOfParent,
   stripMediaExtension,
 } from './mediaUtils.js';
@@ -66,6 +67,17 @@ export function getTmdbCredentials() {
 }
 
 /**
+ * Parsifica in modo sicuro un numero di stagione preservando 0 (Specials).
+ */
+export function parseSeasonNumber(value, fallback = 1) {
+  if (value === null || value === undefined || value === '') return fallback;
+  const num = Number(value);
+  return Number.isFinite(num) && num >= 0 ? Math.trunc(num) : fallback;
+}
+
+const HTTP_TIMEOUT_MS = 15000;
+
+/**
  * Esegue una richiesta alle API v3 di TMDb usando Read Access Token (Bearer) o API Key
  */
 async function tmdbFetch(endpoint, queryParams = {}) {
@@ -93,7 +105,10 @@ async function tmdbFetch(endpoint, queryParams = {}) {
     url.searchParams.set('api_key', apiKey);
   }
 
-  const res = await fetch(url.toString(), { headers });
+  const res = await fetch(url.toString(), {
+    headers,
+    signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
+  });
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
     throw new Error(`Errore TMDb (${res.status}): ${errText || res.statusText}`);
@@ -150,7 +165,13 @@ export function analyzeVideoFilename(
     }
   }
 
-  const resolvedDiskContext = !matchingShow && diskSeriesContext ? diskSeriesContext : null;
+  const resolvedDiskContext =
+    !matchingShow &&
+    diskSeriesContext &&
+    (!diskSeriesContext.seriesFolder ||
+      norm(diskSeriesContext.seriesFolder) !== rootNorm)
+      ? diskSeriesContext
+      : null;
 
   if (epMatch.matched || matchingShow || resolvedDiskContext) {
     const season = epMatch.season ?? 1;
@@ -203,6 +224,10 @@ export function analyzeVideoFilename(
 }
 
 async function detectDiskSeriesInDir(dirPath, fileMap, nasRoot) {
+  // Never treat a loose *-tvshow.archos.nfo in nasRoot as the show for the entire NAS
+  if (path.resolve(dirPath).toLowerCase() === path.resolve(nasRoot).toLowerCase()) {
+    return null;
+  }
   const tvshowCandidates = [];
   for (const [lowerName, fullPath] of fileMap.entries()) {
     if (
@@ -273,8 +298,8 @@ export async function scanUnmatchedVideos(nasRoot, libraryItems = []) {
         const lower = entry.name.toLowerCase();
         fileMap.set(lower, fullPath);
         const ext = path.extname(lower);
-        // Ignora file nascosti/temporanei (es. ".nome.mkv.resume")
-        if (!lower.startsWith('.') && VIDEO_EXTENSIONS.has(ext)) {
+        // Ignora file nascosti/temporanei (es. ".nome.mkv.resume") e clip sample
+        if (!lower.startsWith('.') && VIDEO_EXTENSIONS.has(ext) && !isSampleVideoFileName(entry.name)) {
           videos.push({ name: entry.name, fullPath, ext });
         }
       }
@@ -368,9 +393,18 @@ export async function scanUnmatchedVideos(nasRoot, libraryItems = []) {
     }
 
     const CONCURRENCY = 8;
+    const currentDirName = path.basename(currentDir);
     for (let i = 0; i < subDirs.length; i += CONCURRENCY) {
       const chunk = subDirs.slice(i, i + CONCURRENCY);
-      await Promise.all(chunk.map((d) => walk(d, depth + 1, activeDiskShow)));
+      await Promise.all(
+        chunk.map((d) => {
+          const childDiskShow =
+            activeDiskShow && isSeasonSubfolderOfParent(path.basename(d), currentDirName)
+              ? activeDiskShow
+              : null;
+          return walk(d, depth + 1, childDiskShow);
+        })
+      );
     }
   }
 
@@ -442,24 +476,38 @@ export async function fetchTmdbShowDetails(tmdbId) {
     ratingList.find((r) => r.iso_3166_1 === 'US') ||
     ratingList[0];
 
-  const posters = [
-    ...(showData.poster_path ? [showData.poster_path] : []),
-    ...(showData.images?.posters || []).map((p) => p.file_path),
-  ]
-    .filter(Boolean)
+  const posters = Array.from(
+    new Set(
+      [
+        ...(showData.poster_path ? [showData.poster_path] : []),
+        ...(showData.images?.posters || []).map((p) => p.file_path),
+      ].filter(Boolean)
+    )
+  )
     .slice(0, 10)
     .map((p) => `https://image.tmdb.org/t/p/w342${p}`);
 
-  const backdrops = [
-    ...(showData.backdrop_path ? [showData.backdrop_path] : []),
-    ...(showData.images?.backdrops || []).map((b) => b.file_path),
-  ]
-    .filter(Boolean)
+  const backdrops = Array.from(
+    new Set(
+      [
+        ...(showData.backdrop_path ? [showData.backdrop_path] : []),
+        ...(showData.images?.backdrops || []).map((b) => b.file_path),
+      ].filter(Boolean)
+    )
+  )
     .slice(0, 10)
     .map((b) => `https://image.tmdb.org/t/p/w1280${b}`);
 
+  const seasonPosters = {};
+  for (const s of showData.seasons || []) {
+    if (typeof s?.season_number === 'number' && s.poster_path) {
+      seasonPosters[s.season_number] = `https://image.tmdb.org/t/p/w342${s.poster_path}`;
+    }
+  }
+
   return {
     title: showData.name || showData.original_name || '',
+    originalTitle: showData.original_name || '',
     rating: showData.vote_average ? Math.round(showData.vote_average * 10) / 10 : null,
     plot,
     mpaa: mpaaEntry?.rating || '',
@@ -468,13 +516,16 @@ export async function fetchTmdbShowDetails(tmdbId) {
     tmdbId: String(showData.id),
     imdbId: showData.external_ids?.imdb_id || '',
     genres: (showData.genres || []).map((g) => g.name),
-    studios: (showData.networks || showData.production_companies || []).map((s) => s.name),
+    studios: Array.from(
+      new Set((showData.networks || showData.production_companies || []).map((s) => s.name).filter(Boolean))
+    ),
     actors: (showData.credits?.cast || []).slice(0, 20).map((c) => ({
       name: c.name,
       role: c.character || '',
     })),
     posters,
     backdrops,
+    seasonPosters,
   };
 }
 
@@ -482,46 +533,69 @@ export async function fetchTmdbShowDetails(tmdbId) {
  * Recupera i dettagli di un singolo episodio usando showMeta già scaricato
  */
 export async function fetchTmdbEpisodeDetails({ tmdbId, showMeta, season = 1, episode = 1 }) {
-  let epData = await tmdbFetch(`/tv/${tmdbId}/season/${season}/episode/${episode}`, {
+  const safeSeason = parseSeasonNumber(season, 1);
+  const safeEpisode = Number(episode) || 1;
+  let epData = await tmdbFetch(`/tv/${tmdbId}/season/${safeSeason}/episode/${safeEpisode}`, {
     language: 'it-IT',
     append_to_response: 'credits,external_ids',
   }).catch(() => null);
 
   if (epData && !epData.overview) {
-    const enEp = await tmdbFetch(`/tv/${tmdbId}/season/${season}/episode/${episode}`, {
+    const enEp = await tmdbFetch(`/tv/${tmdbId}/season/${safeSeason}/episode/${safeEpisode}`, {
       language: 'en-US',
     }).catch(() => null);
     if (enEp?.overview) epData.overview = enEp.overview;
   }
 
-  const epDirectors = (epData?.crew || [])
-    .filter((c) => c.job === 'Director')
-    .map((c) => c.name);
-  const epWriters = (epData?.crew || [])
-    .filter((c) => c.department === 'Writing' || ['Writer', 'Screenplay', 'Teleplay'].includes(c.job))
-    .map((c) => c.name);
+  const epDirectors = Array.from(
+    new Set(
+      (epData?.crew || [])
+        .filter((c) => c.job === 'Director')
+        .map((c) => c.name)
+        .filter(Boolean)
+    )
+  );
+  const epWriters = Array.from(
+    new Set(
+      (epData?.crew || [])
+        .filter((c) => c.department === 'Writing' || ['Writer', 'Screenplay', 'Teleplay'].includes(c.job))
+        .map((c) => c.name)
+        .filter(Boolean)
+    )
+  );
 
-  const epActors = [
+  const epActors = [];
+  const seenActors = new Set();
+  for (const a of [
     ...(showMeta.actors || []),
     ...((epData?.guest_stars || []).slice(0, 15).map((g) => ({
       name: g.name,
       role: g.character || '',
     }))),
-  ];
+  ]) {
+    if (!a?.name) continue;
+    const key = a.name.toLowerCase();
+    if (!seenActors.has(key)) {
+      seenActors.add(key);
+      epActors.push(a);
+    }
+  }
 
   return {
-    title: epData?.name || `Episodio ${episode}`,
+    title: epData?.name || `Episodio ${safeEpisode}`,
     showTitle: showMeta.title,
     rating: epData?.vote_average
       ? Math.round(epData.vote_average * 10) / 10
       : showMeta.rating,
-    season: Number(season) || 1,
-    episode: Number(episode) || 1,
+    season: safeSeason,
+    episode: safeEpisode,
     plot: epData?.overview || showMeta.plot || '',
+    runtime: epData?.runtime || null,
     mpaa: showMeta.mpaa || '',
     imdbId: epData?.external_ids?.imdb_id || showMeta.imdbId || '',
     tmdbId: String(epData?.id || showMeta.tmdbId),
     aired: epData?.air_date || showMeta.premiered || '',
+    stillUrl: epData?.still_path ? `https://image.tmdb.org/t/p/w780${epData.still_path}` : '',
     directors: epDirectors,
     writers: epWriters,
     actors: epActors,
@@ -602,6 +676,9 @@ export async function fetchTmdbFullDetails({ tmdbId, type = 'movie', season = 1,
   return {
     movieMeta: {
       title: movieData.title || movieData.original_title || '',
+      originalTitle: movieData.original_title || '',
+      tagline: movieData.tagline || '',
+      premiered: movieData.release_date || '',
       rating: movieData.vote_average ? Math.round(movieData.vote_average * 10) / 10 : null,
       year: movieData.release_date ? parseInt(movieData.release_date.slice(0, 4), 10) : null,
       outline,
@@ -611,7 +688,7 @@ export async function fetchTmdbFullDetails({ tmdbId, type = 'movie', season = 1,
       writers: Array.from(new Set(writers)),
       imdbId: movieData.imdb_id || movieData.external_ids?.imdb_id || '',
       tmdbId: String(movieData.id),
-      studios: (movieData.production_companies || []).map((s) => s.name),
+      studios: Array.from(new Set((movieData.production_companies || []).map((s) => s.name).filter(Boolean))),
       genres: (movieData.genres || []).map((g) => g.name),
       actors: (movieData.credits?.cast || []).slice(0, 25).map((c) => ({
         name: c.name,
@@ -639,12 +716,19 @@ function escapeXml(str) {
 export function buildNovaMovieXml(meta) {
   const lines = [`<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>`, `<movie>`];
   if (meta.title) lines.push(`  <title>${escapeXml(meta.title)}</title>`);
+  if (meta.originalTitle) {
+    lines.push(`  <originaltitle>${escapeXml(meta.originalTitle)}</originaltitle>`);
+  }
+  if (meta.tagline) lines.push(`  <tagline>${escapeXml(meta.tagline)}</tagline>`);
   if (meta.rating !== undefined && meta.rating !== null && meta.rating !== '') {
     lines.push(`  <rating>${escapeXml(meta.rating)}</rating>`);
   }
   if (meta.year) lines.push(`  <year>${escapeXml(meta.year)}</year>`);
-  if (meta.outline || meta.overview) {
-    lines.push(`  <outline>${escapeXml(meta.outline || meta.overview)}</outline>`);
+  if (meta.premiered) lines.push(`  <premiered>${escapeXml(meta.premiered)}</premiered>`);
+  const synopsis = meta.outline || meta.overview || meta.plot || '';
+  if (synopsis) {
+    lines.push(`  <outline>${escapeXml(synopsis)}</outline>`);
+    lines.push(`  <plot>${escapeXml(synopsis)}</plot>`);
   }
   if (meta.runtime) lines.push(`  <runtime>${escapeXml(meta.runtime)}</runtime>`);
   if (meta.mpaa) lines.push(`  <mpaa>${escapeXml(meta.mpaa)}</mpaa>`);
@@ -657,7 +741,13 @@ export function buildNovaMovieXml(meta) {
   }
 
   if (meta.imdbId) lines.push(`  <id>${escapeXml(meta.imdbId)}</id>`);
-  if (meta.tmdbId) lines.push(`  <tmdbid>${escapeXml(meta.tmdbId)}</tmdbid>`);
+  if (meta.tmdbId) {
+    lines.push(`  <tmdbid>${escapeXml(meta.tmdbId)}</tmdbid>`);
+    lines.push(`  <uniqueid type="tmdb" default="true">${escapeXml(meta.tmdbId)}</uniqueid>`);
+  }
+  if (meta.imdbId) {
+    lines.push(`  <uniqueid type="imdb">${escapeXml(meta.imdbId)}</uniqueid>`);
+  }
 
   for (const s of meta.studios || []) {
     if (s) lines.push(`  <studio>${escapeXml(s)}</studio>`);
@@ -701,9 +791,13 @@ export function buildNovaMovieXml(meta) {
 export function buildNovaTvShowXml(showMeta) {
   const lines = [`<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>`, `<tvshow>`];
   if (showMeta.title) lines.push(`  <title>${escapeXml(showMeta.title)}</title>`);
+  if (showMeta.originalTitle) {
+    lines.push(`  <originaltitle>${escapeXml(showMeta.originalTitle)}</originaltitle>`);
+  }
   if (showMeta.rating !== undefined && showMeta.rating !== null && showMeta.rating !== '') {
     lines.push(`  <rating>${escapeXml(showMeta.rating)}</rating>`);
   }
+  if (showMeta.year) lines.push(`  <year>${escapeXml(showMeta.year)}</year>`);
   if (showMeta.plot || showMeta.overview) {
     lines.push(`  <plot>${escapeXml(showMeta.plot || showMeta.overview)}</plot>`);
   }
@@ -712,9 +806,16 @@ export function buildNovaTvShowXml(showMeta) {
   if (showMeta.tmdbId) {
     lines.push(`  <id>${escapeXml(showMeta.tmdbId)}</id>`);
     lines.push(`  <tmdbid>${escapeXml(showMeta.tmdbId)}</tmdbid>`);
+    lines.push(`  <uniqueid type="tmdb" default="true">${escapeXml(showMeta.tmdbId)}</uniqueid>`);
   }
-  if (showMeta.imdbId) lines.push(`  <imdbid>${escapeXml(showMeta.imdbId)}</imdbid>`);
+  if (showMeta.imdbId) {
+    lines.push(`  <imdbid>${escapeXml(showMeta.imdbId)}</imdbid>`);
+    lines.push(`  <uniqueid type="imdb">${escapeXml(showMeta.imdbId)}</uniqueid>`);
+  }
 
+  for (const s of showMeta.studios || []) {
+    if (s) lines.push(`  <studio>${escapeXml(s)}</studio>`);
+  }
   for (const g of showMeta.genres || []) {
     if (g) lines.push(`  <genre>${escapeXml(g)}</genre>`);
   }
@@ -757,15 +858,25 @@ export function buildNovaEpisodeXml(epMeta) {
   if (epMeta.rating !== undefined && epMeta.rating !== null && epMeta.rating !== '') {
     lines.push(`  <rating>${escapeXml(epMeta.rating)}</rating>`);
   }
-  lines.push(`  <season>${escapeXml(epMeta.season ?? 1)}</season>`);
+  lines.push(`  <season>${escapeXml(parseSeasonNumber(epMeta.season, 1))}</season>`);
   lines.push(`  <episode>${escapeXml(epMeta.episode ?? 1)}</episode>`);
   if (epMeta.plot || epMeta.overview) {
     lines.push(`  <plot>${escapeXml(epMeta.plot || epMeta.overview)}</plot>`);
   }
+  if (epMeta.runtime) lines.push(`  <runtime>${escapeXml(epMeta.runtime)}</runtime>`);
   if (epMeta.mpaa) lines.push(`  <mpaa>${escapeXml(epMeta.mpaa)}</mpaa>`);
-  if (epMeta.imdbId) lines.push(`  <imdbid>${escapeXml(epMeta.imdbId)}</imdbid>`);
-  if (epMeta.tmdbId) lines.push(`  <tmdbid>${escapeXml(epMeta.tmdbId)}</tmdbid>`);
+  if (epMeta.imdbId) {
+    lines.push(`  <imdbid>${escapeXml(epMeta.imdbId)}</imdbid>`);
+    lines.push(`  <uniqueid type="imdb">${escapeXml(epMeta.imdbId)}</uniqueid>`);
+  }
+  if (epMeta.tmdbId) {
+    lines.push(`  <tmdbid>${escapeXml(epMeta.tmdbId)}</tmdbid>`);
+    lines.push(`  <uniqueid type="tmdb" default="true">${escapeXml(epMeta.tmdbId)}</uniqueid>`);
+  }
   if (epMeta.aired) lines.push(`  <aired>${escapeXml(epMeta.aired)}</aired>`);
+  if (epMeta.stillUrl) {
+    lines.push(`  <thumb preview="${escapeXml(epMeta.stillUrl)}">${escapeXml(epMeta.stillUrl)}</thumb>`);
+  }
 
   for (const d of epMeta.directors || []) {
     if (d) lines.push(`  <director>${escapeXml(d)}</director>`);
@@ -788,9 +899,12 @@ export function buildNovaEpisodeXml(epMeta) {
 async function downloadImageToFile(url, targetPath) {
   if (!url || !url.startsWith('http')) return false;
   try {
-    const res = await fetch(url);
+    const res = await fetch(url, { signal: AbortSignal.timeout(HTTP_TIMEOUT_MS) });
     if (!res.ok) return false;
+    const contentType = String(res.headers.get('content-type') || '').toLowerCase();
+    if (contentType && !contentType.startsWith('image/')) return false;
     const arrayBuffer = await res.arrayBuffer();
+    if (!arrayBuffer || arrayBuffer.byteLength === 0) return false;
     await fs.writeFile(targetPath, Buffer.from(arrayBuffer));
     return true;
   } catch {
@@ -802,16 +916,43 @@ function sanitizeFilePrefix(name) {
   return name.replace(/[<>:"/\\|?*]/g, '').trim() || 'Show';
 }
 
-async function findExistingShowNfoInDir(dirPath) {
+async function findExistingShowNfoInDir(dirPath, { matchPrefix = '', matchTmdbId = '', strictMatch = false } = {}) {
   try {
     const entries = await fs.readdir(dirPath, { withFileTypes: true });
+    const targetPrefixLower = matchPrefix ? `${matchPrefix.toLowerCase()}-tvshow.archos.nfo` : '';
+    const candidates = [];
     for (const entry of entries) {
       if (!entry.isFile()) continue;
       const lower = entry.name.toLowerCase();
       if (lower.endsWith('-tvshow.archos.nfo') || lower === 'tvshow.archos.nfo') {
-        return path.join(dirPath, entry.name);
+        candidates.push({ lower, fullPath: path.join(dirPath, entry.name) });
       }
     }
+    if (candidates.length === 0) return '';
+
+    if (targetPrefixLower) {
+      const exact = candidates.find((c) => c.lower === targetPrefixLower);
+      if (exact) return exact.fullPath;
+    }
+
+    if (strictMatch) {
+      if (matchTmdbId) {
+        for (const cand of candidates) {
+          try {
+            const raw = await fs.readFile(cand.fullPath, 'utf8');
+            const parsed = parseNfoContent(raw);
+            if (parsed?.kind === 'tvshow' && String(parsed.data?.tmdbId || '') === String(matchTmdbId)) {
+              return cand.fullPath;
+            }
+          } catch {
+            // ignore
+          }
+        }
+      }
+      return '';
+    }
+
+    return candidates[0].fullPath;
   } catch {
     // ignore
   }
@@ -852,7 +993,9 @@ export async function writeNovaTvShowFilesToDir({
   targetDir,
   showMeta,
   season = null,
+  seasons = null,
   overwriteShowNfo = false,
+  nasRoot = '',
 }) {
   const createdFiles = [];
   let resolvedShowNfoPath = '';
@@ -868,16 +1011,31 @@ export async function writeNovaTvShowFilesToDir({
     };
   }
 
+  const isSharedRootDir =
+    Boolean(nasRoot) && path.resolve(targetDir).toLowerCase() === path.resolve(nasRoot).toLowerCase();
+
   const showPrefix = sanitizeFilePrefix(showMeta.title);
   const showNfoPath = path.join(targetDir, `${showPrefix}-tvshow.archos.nfo`);
   const showPosterPath = path.join(targetDir, `${showPrefix}-poster.archos.jpg`);
   const showFanartPath = path.join(targetDir, `${showPrefix}-fanart.archos.jpg`);
 
-  const existingShowNfo = await findExistingShowNfoInDir(targetDir);
+  const existingShowNfo = await findExistingShowNfoInDir(targetDir, {
+    matchPrefix: showPrefix,
+    matchTmdbId: showMeta.tmdbId || '',
+    strictMatch: isSharedRootDir,
+  });
   if (overwriteShowNfo || !existingShowNfo) {
     await fs.writeFile(showNfoPath, buildNovaTvShowXml(showMeta), 'utf8');
     createdFiles.push(showNfoPath);
     resolvedShowNfoPath = showNfoPath;
+    if (
+      overwriteShowNfo &&
+      !isSharedRootDir &&
+      existingShowNfo &&
+      path.resolve(existingShowNfo).toLowerCase() !== path.resolve(showNfoPath).toLowerCase()
+    ) {
+      await fs.unlink(existingShowNfo).catch(() => {});
+    }
   } else {
     resolvedShowNfoPath = existingShowNfo;
   }
@@ -890,18 +1048,31 @@ export async function writeNovaTvShowFilesToDir({
       createdFiles.push(showPosterPath);
     }
   }
-  if (season !== null && season !== undefined && posterUrl) {
-    const seasonNumStr = String(season).padStart(2, '0');
+
+  const seasonList = Array.isArray(seasons)
+    ? seasons
+    : season !== null && season !== undefined
+      ? [season]
+      : [];
+  const uniqueSeasons = Array.from(
+    new Set(seasonList.map((s) => parseSeasonNumber(s, -1)).filter((s) => s >= 0))
+  );
+
+  for (const sNum of uniqueSeasons) {
+    const seasonPosterUrl = showMeta.seasonPosters?.[sNum] || posterUrl;
+    if (!seasonPosterUrl) continue;
+    const seasonNumStr = String(sNum).padStart(2, '0');
     const seasonPosterPath = path.join(
       targetDir,
       `${showPrefix}-season${seasonNumStr}.archos.jpg`
     );
     if (overwriteShowNfo || !fsSync.existsSync(seasonPosterPath)) {
-      if (await downloadImageToFile(posterUrl, seasonPosterPath)) {
+      if (await downloadImageToFile(seasonPosterUrl, seasonPosterPath)) {
         createdFiles.push(seasonPosterPath);
       }
     }
   }
+
   if (backdropUrl && (overwriteShowNfo || !fsSync.existsSync(showFanartPath))) {
     if (await downloadImageToFile(backdropUrl, showFanartPath)) {
       createdFiles.push(showFanartPath);
@@ -979,11 +1150,13 @@ export async function writeNovaFilesToNas({
 
     // 2. Scrive *-tvshow.archos.nfo e le locandine principali nella cartella radice della Serie TV
     if (!skipShowNfo && showMeta && showMeta.title) {
+      const safeSeason = parseSeasonNumber(episodeMeta.season, 1);
       const showRes = await writeNovaTvShowFilesToDir({
         targetDir: targetShowDir,
         showMeta,
-        season: episodeMeta.season ?? 1,
+        season: safeSeason,
         overwriteShowNfo,
+        nasRoot,
       });
       resolvedShowNfoPath = showRes.showNfoPath;
       resolvedPosterPath = showRes.posterPath;
@@ -992,10 +1165,11 @@ export async function writeNovaFilesToNas({
 
       // Se l'episodio è in una sottocartella di stagione, salva anche la copertina della stagione nella sottocartella
       if (path.resolve(targetShowDir).toLowerCase() !== path.resolve(dirPath).toLowerCase()) {
-        const posterUrl = showMeta.posterUrl || showMeta.posters?.[0] || '';
+        const posterUrl =
+          showMeta.seasonPosters?.[safeSeason] || showMeta.posterUrl || showMeta.posters?.[0] || '';
         if (posterUrl) {
           const showPrefix = sanitizeFilePrefix(showMeta.title);
-          const seasonNumStr = String(episodeMeta.season ?? 1).padStart(2, '0');
+          const seasonNumStr = String(safeSeason).padStart(2, '0');
           const subSeasonPosterPath = path.join(
             dirPath,
             `${showPrefix}-season${seasonNumStr}.archos.jpg`

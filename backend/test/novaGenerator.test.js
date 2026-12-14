@@ -3,7 +3,16 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { scanUnmatchedVideos, writeNovaFilesToNas, writeNovaTvShowFilesToDir } from '../src/novaGenerator.js';
+import {
+  parseSeasonNumber,
+  buildNovaMovieXml,
+  buildNovaTvShowXml,
+  buildNovaEpisodeXml,
+  scanUnmatchedVideos,
+  writeNovaFilesToNas,
+  writeNovaTvShowFilesToDir,
+} from '../src/novaGenerator.js';
+import { parseNfoContent } from '../src/nfoParser.js';
 import { scanNasDirectory } from '../src/scanner.js';
 
 async function writeFixture(filePath, content = '') {
@@ -210,6 +219,180 @@ test('writeNovaFilesToNas handles an existing .archos.nfo path without duplicati
     const content = await fs.readFile(nfoTarget, 'utf8');
     assert.ok(content.includes('<title>Animali fantastici e dove trovarli</title>'));
     assert.ok(content.includes('<tmdbid>259316</tmdbid>'));
+  } finally {
+    await fs.rm(nasRoot, { recursive: true, force: true });
+  }
+});
+
+test('XML builders round-trip cleanly through parseNfoContent with escaped characters and standard tags', () => {
+  const movieXml = buildNovaMovieXml({
+    title: 'Dune: Parte Due & Oltre',
+    originalTitle: 'Dune: Part Two',
+    tagline: 'Long live the fighters <2024>',
+    rating: 8.3,
+    year: 2024,
+    premiered: '2024-02-28',
+    outline: 'Paul Atreides si unisce a Chani & ai Fremen.',
+    runtime: 166,
+    mpaa: 'PG-13',
+    directors: ['Denis Villeneuve'],
+    writers: ['Jon Spaihts', 'Denis Villeneuve'],
+    imdbId: 'tt15239678',
+    tmdbId: '693134',
+    studios: ['Legendary Pictures'],
+    genres: ['Fantascienza', 'Avventura'],
+    actors: [{ name: 'Timothée Chalamet', role: 'Paul "Muad\'Dib" Atreides' }],
+    posters: ['https://image.tmdb.org/t/p/w342/poster.jpg'],
+    backdrops: ['https://image.tmdb.org/t/p/w1280/backdrop.jpg'],
+  });
+  assert.ok(movieXml.includes('<plot>'));
+  assert.ok(movieXml.includes('<outline>'));
+  assert.ok(movieXml.includes('<uniqueid type="tmdb" default="true">693134</uniqueid>'));
+  assert.ok(movieXml.includes('<uniqueid type="imdb">tt15239678</uniqueid>'));
+
+  const parsedMovie = parseNfoContent(movieXml);
+  assert.equal(parsedMovie.kind, 'movie');
+  assert.equal(parsedMovie.data.title, 'Dune: Parte Due & Oltre');
+  assert.equal(parsedMovie.data.originalTitle, 'Dune: Part Two');
+  assert.equal(parsedMovie.data.tagline, 'Long live the fighters <2024>');
+  assert.equal(parsedMovie.data.year, 2024);
+  assert.equal(parsedMovie.data.premiered, '2024-02-28');
+  assert.equal(parsedMovie.data.runtime, 166);
+  assert.equal(parsedMovie.data.tmdbId, '693134');
+  assert.equal(parsedMovie.data.imdbId, 'tt15239678');
+  assert.deepEqual(parsedMovie.data.studios, ['Legendary Pictures']);
+  assert.equal(parsedMovie.data.actors[0].role, 'Paul "Muad\'Dib" Atreides');
+
+  const showXml = buildNovaTvShowXml({
+    title: 'Severance',
+    originalTitle: 'Severance',
+    rating: 8.4,
+    year: 2022,
+    premiered: '2022-02-18',
+    plot: 'Surgical memory separation.',
+    tmdbId: '95396',
+    imdbId: 'tt11280740',
+    studios: ['Apple TV+'],
+    genres: ['Dramma', 'Fantascienza'],
+  });
+  assert.ok(showXml.includes('<studio>Apple TV+</studio>'));
+  assert.ok(showXml.includes('<year>2022</year>'));
+  const parsedShow = parseNfoContent(showXml);
+  assert.equal(parsedShow.kind, 'tvshow');
+  assert.equal(parsedShow.data.year, 2022);
+  assert.deepEqual(parsedShow.data.studios, ['Apple TV+']);
+  assert.equal(parsedShow.data.tmdbId, '95396');
+  assert.equal(parsedShow.data.imdbId, 'tt11280740');
+
+  const epXml = buildNovaEpisodeXml({
+    title: 'Special Episode',
+    showTitle: 'Severance',
+    season: 0,
+    episode: 1,
+    plot: 'Special behind-the-scenes.',
+    runtime: 42,
+    tmdbId: '999001',
+    imdbId: 'tt0000001',
+    aired: '2022-04-08',
+    stillUrl: 'https://image.tmdb.org/t/p/w780/still.jpg',
+  });
+  const parsedEp = parseNfoContent(epXml);
+  assert.equal(parsedEp.kind, 'episodedetails');
+  assert.equal(parsedEp.data.season, 0);
+  assert.equal(parsedEp.data.episode, 1);
+  assert.equal(parsedEp.data.runtime, 42);
+  assert.equal(parsedEp.data.tmdbId, '999001');
+  assert.equal(parsedEp.data.remotePoster, 'https://image.tmdb.org/t/p/w780/still.jpg');
+});
+
+test('parseSeasonNumber preserves 0 (Specials) and falls back cleanly on invalid inputs', () => {
+  assert.equal(parseSeasonNumber(0), 0);
+  assert.equal(parseSeasonNumber('0'), 0);
+  assert.equal(parseSeasonNumber(2), 2);
+  assert.equal(parseSeasonNumber(''), 1);
+  assert.equal(parseSeasonNumber(null), 1);
+  assert.equal(parseSeasonNumber(undefined), 1);
+  assert.equal(parseSeasonNumber(-1), 1);
+});
+
+test('writeNovaFilesToNas keeps separate *-tvshow.archos.nfo for multiple loose TV shows in nasRoot', async () => {
+  const nasRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'movdb-loose-shows-'));
+  try {
+    const epA = path.join(nasRoot, 'ShowA.S01E01.mkv');
+    const epB = path.join(nasRoot, 'ShowB.S00E01.mkv');
+    await writeFixture(epA, 'a');
+    await writeFixture(epB, 'b');
+
+    const resA = await writeNovaFilesToNas({
+      videoPath: epA,
+      type: 'episode',
+      showMeta: { title: 'Show A', tmdbId: '1001', plot: 'Plot A' },
+      episodeMeta: { title: 'Ep A1', showTitle: 'Show A', season: 1, episode: 1, plot: 'A1' },
+      nasRoot,
+    });
+
+    const resB = await writeNovaFilesToNas({
+      videoPath: epB,
+      type: 'episode',
+      showMeta: { title: 'Show B', tmdbId: '2002', plot: 'Plot B' },
+      episodeMeta: { title: 'Special B', showTitle: 'Show B', season: 0, episode: 1, plot: 'B0' },
+      nasRoot,
+    });
+
+    assert.equal(resA.showNfoPath, path.join(nasRoot, 'Show A-tvshow.archos.nfo'));
+    assert.equal(resB.showNfoPath, path.join(nasRoot, 'Show B-tvshow.archos.nfo'));
+
+    const entries = await fs.readdir(nasRoot);
+    assert.ok(entries.includes('Show A-tvshow.archos.nfo'));
+    assert.ok(entries.includes('Show B-tvshow.archos.nfo'));
+
+    const epBXml = await fs.readFile(resB.nfoPath, 'utf8');
+    assert.ok(epBXml.includes('<season>0</season>'));
+  } finally {
+    await fs.rm(nasRoot, { recursive: true, force: true });
+  }
+});
+
+test('writeNovaTvShowFilesToDir with overwriteShowNfo cleans up stale differently-named show NFO in dedicated folder', async () => {
+  const nasRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'movdb-rename-show-'));
+  try {
+    const showDir = path.join(nasRoot, 'MyShow');
+    const oldNfo = path.join(showDir, 'Wrong Title-tvshow.archos.nfo');
+    await writeFixture(oldNfo, '<tvshow><title>Wrong Title</title></tvshow>');
+
+    const res = await writeNovaTvShowFilesToDir({
+      targetDir: showDir,
+      showMeta: { title: 'Correct Title', tmdbId: '555', plot: 'Updated plot' },
+      overwriteShowNfo: true,
+      nasRoot,
+    });
+
+    assert.equal(res.showNfoPath, path.join(showDir, 'Correct Title-tvshow.archos.nfo'));
+    const entries = await fs.readdir(showDir);
+    assert.deepEqual(entries, ['Correct Title-tvshow.archos.nfo']);
+  } finally {
+    await fs.rm(nasRoot, { recursive: true, force: true });
+  }
+});
+
+test('scanUnmatchedVideos ignores Sample.mkv and does not bleed root *-tvshow.archos.nfo into movie subfolders', async () => {
+  const nasRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'movdb-root-bleed-'));
+  try {
+    await writeFixture(
+      path.join(nasRoot, 'Daredevil Rinascita-tvshow.archos.nfo'),
+      `<tvshow><title>Daredevil: Rinascita</title><year>2025</year><tmdbid>202555</tmdbid></tvshow>`
+    );
+    const movieDir = path.join(nasRoot, 'Haxan.1922.(Fantasy-Horror-Multisubs).720p.x264-Classics');
+    await writeFixture(path.join(movieDir, 'Sample.mkv'), 'sample');
+    await writeFixture(path.join(movieDir, 'Haxan.1922.720p.mkv'), 'movie');
+
+    const unmatched = await scanUnmatchedVideos(nasRoot, []);
+    assert.equal(unmatched.length, 1);
+    assert.equal(unmatched[0].fileName, 'Haxan.1922.720p.mkv');
+    assert.equal(unmatched[0].detectedType, 'movie');
+    assert.equal(unmatched[0].parsedTitle, 'Haxan');
+    assert.equal(unmatched[0].parsedYear, 1922);
+    assert.equal(unmatched[0].matchedShow, null);
   } finally {
     await fs.rm(nasRoot, { recursive: true, force: true });
   }

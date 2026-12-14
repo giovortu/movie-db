@@ -139,6 +139,15 @@ export function isIgnoredNfoFileName(fileName) {
   return String(fileName || '').toLowerCase() === 'movie.nfo';
 }
 
+/**
+ * Ignores scene sample video clips such as `Sample.mkv`, `Movie.2022.sample.mkv`, `Movie-sample.mp4`, `sample-movie.avi`.
+ */
+export function isSampleVideoFileName(fileName) {
+  const stem = stripMediaExtension(String(fileName || '')).trim().toLowerCase();
+  if (!stem) return false;
+  return /^(?:sample\d*|sample[._-].+|.+[._-]sample\d*)$/.test(stem);
+}
+
 const SEASON_FOLDER_RE =
   /^(?:(?:season|stagione|stag\.?|s|cd|disc|disk|dvd|part|parte)\s*\d+|\d{1,2}[°ªa]\s*stagione|specials?|extras?)(?:\s*(?:[-–([]|\(\d{4}\)).*)?$/i;
 

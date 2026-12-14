@@ -18,6 +18,12 @@ import {
   Layers,
 } from 'lucide-react';
 
+function parseSeasonNumber(value, fallback = 1) {
+  if (value === null || value === undefined || value === '') return fallback;
+  const num = Number(value);
+  return Number.isFinite(num) && num >= 0 ? Math.trunc(num) : fallback;
+}
+
 function formatBytes(bytes) {
   if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return '';
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
@@ -198,7 +204,7 @@ export default function UnmatchedMediaModal({ onClose, onCatalogUpdated }) {
           type: 'episode',
           items: targetItems.map((it) => ({
             videoPath: it.videoPath,
-            season: Number(it.season) || 1,
+            season: parseSeasonNumber(it.season, 1),
             episode: Number(it.episode) || 1,
           })),
         }),
@@ -243,7 +249,7 @@ export default function UnmatchedMediaModal({ onClose, onCatalogUpdated }) {
   const handleGenerateFromTmdb = async (tmdbId, targetItem = activeItem, overrides = {}) => {
     if (!targetItem || saving) return;
     const effectiveType = overrides.type ?? mediaType;
-    const effectiveSeason = Number(overrides.season ?? seasonNum) || 1;
+    const effectiveSeason = parseSeasonNumber(overrides.season ?? seasonNum, 1);
     const effectiveEpisode = Number(overrides.episode ?? episodeNum) || 1;
 
     setSaving(true);
@@ -292,18 +298,30 @@ export default function UnmatchedMediaModal({ onClose, onCatalogUpdated }) {
     setSaving(true);
     setFeedback(null);
 
+    const std = targetItem.existingStdData;
+    const safeSeason = parseSeasonNumber(seasonNum, 1);
+    const safeEpisode = Number(episodeNum) || 1;
+
     const payloadMeta = customDataOverride || {
       title: manualForm.title.trim(),
+      originalTitle: std?.originalTitle || '',
+      tagline: std?.tagline || '',
       showTitle: manualForm.showTitle.trim(),
       year: manualForm.year ? parseInt(String(manualForm.year), 10) : null,
+      premiered: std?.premiered || '',
+      aired: std?.premiered || '',
       rating: manualForm.rating ? parseFloat(String(manualForm.rating)) : null,
       runtime: manualForm.runtime ? parseInt(String(manualForm.runtime), 10) : null,
+      mpaa: std?.mpaa || '',
       outline: manualForm.outline.trim(),
       plot: manualForm.outline.trim(),
       directors: manualForm.directors
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean),
+      writers: std?.writers || [],
+      studios: std?.studios || [],
+      actors: std?.actors || [],
       genres: manualForm.genres
         .split(',')
         .map((s) => s.trim())
@@ -312,8 +330,8 @@ export default function UnmatchedMediaModal({ onClose, onCatalogUpdated }) {
       backdropUrl: manualForm.backdropUrl.trim(),
       imdbId: manualForm.imdbId.trim(),
       tmdbId: manualForm.tmdbId.trim(),
-      season: Number(seasonNum) || 1,
-      episode: Number(episodeNum) || 1,
+      season: safeSeason,
+      episode: safeEpisode,
     };
 
     try {
@@ -324,8 +342,8 @@ export default function UnmatchedMediaModal({ onClose, onCatalogUpdated }) {
           videoPath: targetItem.videoPath,
           type: mediaType,
           tmdbId: '',
-          season: Number(seasonNum) || 1,
-          episode: Number(episodeNum) || 1,
+          season: safeSeason,
+          episode: safeEpisode,
           customMeta: payloadMeta,
         }),
       });
@@ -334,11 +352,17 @@ export default function UnmatchedMediaModal({ onClose, onCatalogUpdated }) {
         setFeedback({ type: 'error', text: json.error || 'Errore durante il salvataggio' });
       } else {
         setFeedback({ type: 'success', text: json.message });
-        setData((prev) => ({
-          ...prev,
-          total: Math.max(0, prev.total - 1),
-          items: prev.items.filter((x) => x.videoPath !== targetItem.videoPath),
-        }));
+        setData((prev) => {
+          const remaining = prev.items.filter((x) => x.videoPath !== targetItem.videoPath);
+          return {
+            ...prev,
+            total: remaining.length,
+            missingNfoCount: remaining.filter((x) => x.status === 'missing_nfo').length,
+            missingArchosCount: remaining.filter((x) => x.status === 'missing_archos').length,
+            incompleteCount: remaining.filter((x) => x.status === 'incomplete_nfo').length,
+            items: remaining,
+          };
+        });
         setActiveItem(null);
         if (onCatalogUpdated) onCatalogUpdated();
       }

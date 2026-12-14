@@ -14,9 +14,11 @@ import {
   extractSeasonEpisodeFromPath,
   normalizeSeriesTitle,
   stripMediaExtension,
+  isSampleVideoFileName,
 } from './mediaUtils.js';
 import {
   getTmdbCredentials,
+  parseSeasonNumber,
   scanUnmatchedVideos,
   searchTmdb,
   fetchTmdbFullDetails,
@@ -526,7 +528,7 @@ async function collectVideoFilesInFolder(rootFolder, isRootNasDir = false, maxDe
         const lower = entry.name.toLowerCase();
         if (lower.startsWith('.')) continue;
         const ext = path.extname(lower);
-        if (VIDEO_EXTENSIONS.has(ext)) {
+        if (VIDEO_EXTENSIONS.has(ext) && !isSampleVideoFileName(entry.name)) {
           let sizeBytes = null;
           try {
             const st = await fs.stat(fullPath);
@@ -1041,7 +1043,7 @@ app.get('/api/tmdb/details', async (req, res) => {
     const details = await fetchTmdbFullDetails({
       tmdbId: String(tmdbId),
       type: String(type),
-      season: parseInt(String(season), 10) || 1,
+      season: parseSeasonNumber(season, 1),
       episode: parseInt(String(episode), 10) || 1,
     });
     res.json(details);
@@ -1097,12 +1099,12 @@ async function upsertGeneratedMediaIntoLibrary({
       type: 'movie',
       title: movieMeta.title,
       originalTitle: movieMeta.originalTitle || '',
-      tagline: '',
+      tagline: movieMeta.tagline || '',
       overview: movieMeta.outline || movieMeta.overview || '',
       rating: movieMeta.rating ? Number(movieMeta.rating) : null,
       criticRating: null,
       year: movieMeta.year ? Number(movieMeta.year) : null,
-      premiered: '',
+      premiered: movieMeta.premiered || '',
       runtime: movieMeta.runtime ? Number(movieMeta.runtime) : null,
       mpaa: movieMeta.mpaa || '',
       imdbId: movieMeta.imdbId || '',
@@ -1204,12 +1206,12 @@ async function upsertGeneratedMediaIntoLibrary({
     const newEp = {
       id: makeId(`ep::${writeResult.nfoPath}`),
       title: episodeMeta.title,
-      season: Number(episodeMeta.season) || 1,
+      season: parseSeasonNumber(episodeMeta.season, 1),
       episode: Number(episodeMeta.episode) || 1,
       overview: episodeMeta.plot || '',
       rating: episodeMeta.rating ? Number(episodeMeta.rating) : null,
       aired: episodeMeta.aired || '',
-      runtime: null,
+      runtime: episodeMeta.runtime ? Number(episodeMeta.runtime) : null,
       directors: episodeMeta.directors || [],
       writers: episodeMeta.writers || [],
       videoPath: resolvedVideoPath,
@@ -1225,7 +1227,7 @@ async function upsertGeneratedMediaIntoLibrary({
         id: makeId(`tvshow::${showKeyForId}`),
         type: 'tvshow',
         title: showMeta?.title || episodeMeta.showTitle || path.basename(seriesRoot),
-        originalTitle: '',
+        originalTitle: showMeta?.originalTitle || '',
         tagline: '',
         overview: showMeta?.plot || '',
         rating: showMeta?.rating ? Number(showMeta.rating) : null,
@@ -1347,7 +1349,7 @@ app.post('/api/unmatched/generate', async (req, res) => {
       const tmdbDetails = await fetchTmdbFullDetails({
         tmdbId: String(tmdbId),
         type,
-        season: Number(season) || 1,
+        season: parseSeasonNumber(season, 1),
         episode: Number(episode) || 1,
       });
       movieMeta = tmdbDetails.movieMeta || null;
@@ -1368,7 +1370,7 @@ app.post('/api/unmatched/generate', async (req, res) => {
       episodeMeta = {
         ...(episodeMeta || {}),
         ...(customMeta || {}),
-        season: Number(customMeta?.season ?? season ?? episodeMeta?.season ?? 1),
+        season: parseSeasonNumber(customMeta?.season ?? season ?? episodeMeta?.season, 1),
         episode: Number(customMeta?.episode ?? episode ?? episodeMeta?.episode ?? 1),
       };
       if (!episodeMeta.title) {
@@ -1439,8 +1441,8 @@ app.post('/api/unmatched/generate-batch', async (req, res) => {
     const failedItems = [];
     let generatedCount = 0;
 
-    // Pre-crea il file *-tvshow.archos.nfo e le locandine principali una sola volta per ogni cartella radice della serie
-    const preWrittenShowDirs = new Set();
+    // Pre-crea il file *-tvshow.archos.nfo e le locandine principali (incluse tutte le stagioni) una sola volta per ogni cartella radice della serie
+    const showDirSeasons = new Map(); // dirKey -> { targetShowDir, seasons: Set<number> }
     for (const entry of items) {
       const resolvedVideoPath = toRuntimeNasPath(entry?.videoPath);
       if (!resolvedVideoPath || !isSafeNasPath(resolvedVideoPath)) continue;
@@ -1448,15 +1450,22 @@ app.post('/api/unmatched/generate-batch', async (req, res) => {
         nasRoot: NAS_ROOT,
       });
       const dirKey = path.resolve(targetShowDir).toLowerCase();
-      if (!preWrittenShowDirs.has(dirKey)) {
-        preWrittenShowDirs.add(dirKey);
-        const showRes = await writeNovaTvShowFilesToDir({
-          targetDir: targetShowDir,
-          showMeta,
-          season: Number(entry.season) || 1,
-        });
-        createdFiles.push(...showRes.createdFiles);
+      if (!showDirSeasons.has(dirKey)) {
+        showDirSeasons.set(dirKey, { targetShowDir, seasons: new Set() });
       }
+      showDirSeasons.get(dirKey).seasons.add(parseSeasonNumber(entry.season, 1));
+    }
+
+    const showResByDir = new Map();
+    for (const [dirKey, { targetShowDir, seasons }] of showDirSeasons.entries()) {
+      const showRes = await writeNovaTvShowFilesToDir({
+        targetDir: targetShowDir,
+        showMeta,
+        seasons: Array.from(seasons),
+        nasRoot: NAS_ROOT,
+      });
+      showResByDir.set(dirKey, showRes);
+      createdFiles.push(...showRes.createdFiles);
     }
 
     const CONCURRENCY = 3;
@@ -1470,7 +1479,7 @@ app.post('/api/unmatched/generate-batch', async (req, res) => {
             return;
           }
           try {
-            const season = Number(entry.season) || 1;
+            const season = parseSeasonNumber(entry.season, 1);
             const episode = Number(entry.episode) || 1;
             const episodeMeta = await fetchTmdbEpisodeDetails({
               tmdbId: String(tmdbId),
@@ -1478,19 +1487,31 @@ app.post('/api/unmatched/generate-batch', async (req, res) => {
               season,
               episode,
             });
+            const targetShowDir = resolveTargetShowDir(path.dirname(resolvedVideoPath), {
+              nasRoot: NAS_ROOT,
+            });
+            const dirKey = path.resolve(targetShowDir).toLowerCase();
+            const preShowRes = showResByDir.get(dirKey);
             const writeResult = await writeNovaFilesToNas({
               videoPath: resolvedVideoPath,
               type: 'episode',
               showMeta,
               episodeMeta,
               nasRoot: NAS_ROOT,
+              skipShowNfo: true,
             });
+            const mergedWriteResult = {
+              ...writeResult,
+              showNfoPath: preShowRes?.showNfoPath || writeResult.showNfoPath,
+              posterPath: preShowRes?.posterPath || writeResult.posterPath,
+              fanartPath: preShowRes?.fanartPath || writeResult.fanartPath,
+            };
             await upsertGeneratedMediaIntoLibrary({
               resolvedVideoPath,
               type: 'episode',
               showMeta,
               episodeMeta,
-              writeResult,
+              writeResult: mergedWriteResult,
             });
             createdFiles.push(...writeResult.createdFiles);
             generatedCount++;
@@ -1623,12 +1644,12 @@ app.post('/api/media/:id/reidentify', async (req, res) => {
           type: 'movie',
           title: movieMeta.title,
           originalTitle: movieMeta.originalTitle || '',
-          tagline: '',
+          tagline: movieMeta.tagline || '',
           overview: movieMeta.outline || movieMeta.overview || '',
           rating: movieMeta.rating ? Number(movieMeta.rating) : null,
           criticRating: null,
           year: movieMeta.year ? Number(movieMeta.year) : null,
-          premiered: '',
+          premiered: movieMeta.premiered || '',
           runtime: movieMeta.runtime ? Number(movieMeta.runtime) : null,
           mpaa: movieMeta.mpaa || '',
           imdbId: movieMeta.imdbId || '',
@@ -1716,7 +1737,7 @@ app.post('/api/media/:id/reidentify', async (req, res) => {
           const parsed = extractSeasonEpisodeFromPath(v.fullPath);
           videoEntries.push({
             videoPath: v.fullPath,
-            season: parsed.matched ? parsed.season : Number(season) || 1,
+            season: parsed.matched ? parsed.season : parseSeasonNumber(season, 1),
             episode: parsed.matched ? parsed.episode : i + 1,
           });
         });
@@ -1728,7 +1749,7 @@ app.post('/api/media/:id/reidentify', async (req, res) => {
           const parsed = extractSeasonEpisodeFromPath(v.fullPath);
           return {
             videoPath: v.fullPath,
-            season: parsed.matched ? parsed.season : Number(season) || 1,
+            season: parsed.matched ? parsed.season : parseSeasonNumber(season, 1),
             episode: parsed.matched ? parsed.episode : i + 1,
           };
         });
@@ -1738,7 +1759,7 @@ app.post('/api/media/:id/reidentify', async (req, res) => {
         const parsed = extractSeasonEpisodeFromPath(vp);
         videoEntries.push({
           videoPath: vp,
-          season: parsed.matched ? parsed.season : Number(season) || 1,
+          season: parsed.matched ? parsed.season : parseSeasonNumber(season, 1),
           episode: parsed.matched ? parsed.episode : Number(episode) || 1,
         });
       }
@@ -1768,6 +1789,7 @@ app.post('/api/media/:id/reidentify', async (req, res) => {
         targetDir: targetShowDir,
         showMeta,
         overwriteShowNfo: true,
+        nasRoot: NAS_ROOT,
       });
 
       const isTargetRoot =
@@ -1782,7 +1804,7 @@ app.post('/api/media/:id/reidentify', async (req, res) => {
               ),
         type: 'tvshow',
         title: showMeta.title || item.title,
-        originalTitle: '',
+        originalTitle: showMeta.originalTitle || item.originalTitle || '',
         overview: showMeta.plot || item.overview || '',
         rating: showMeta.rating ?? item.rating ?? null,
         year: showMeta.year ?? item.year ?? null,
@@ -1821,24 +1843,32 @@ app.post('/api/media/:id/reidentify', async (req, res) => {
     // Rimuovi il vecchio elemento dalla lista prima di rigenerare (evita residui con vecchio ID)
     library.items.splice(idx, 1);
 
-    // Pre-scrive il file *-tvshow.archos.nfo nella cartella radice della serie prima del loop parallelo
-    const preWrittenReidentifyDirs = new Set();
-    let lastShowRes = null;
+    // Pre-scrive il file *-tvshow.archos.nfo e le locandine di tutte le stagioni nella cartella radice della serie prima del loop parallelo
+    const reidentifyDirSeasons = new Map();
     for (const ve of videoEntries) {
       if (!isSafeNasPath(ve.videoPath)) continue;
       const targetShowDir = resolveTargetShowDir(path.dirname(ve.videoPath), {
         nasRoot: NAS_ROOT,
       });
       const dirKey = path.resolve(targetShowDir).toLowerCase();
-      if (!preWrittenReidentifyDirs.has(dirKey)) {
-        preWrittenReidentifyDirs.add(dirKey);
-        lastShowRes = await writeNovaTvShowFilesToDir({
-          targetDir: targetShowDir,
-          showMeta,
-          season: ve.season,
-          overwriteShowNfo: true,
-        });
+      if (!reidentifyDirSeasons.has(dirKey)) {
+        reidentifyDirSeasons.set(dirKey, { targetShowDir, seasons: new Set() });
       }
+      reidentifyDirSeasons.get(dirKey).seasons.add(parseSeasonNumber(ve.season, 1));
+    }
+
+    const reidentifyShowResByDir = new Map();
+    let lastShowRes = null;
+    for (const [dirKey, { targetShowDir, seasons }] of reidentifyDirSeasons.entries()) {
+      const showRes = await writeNovaTvShowFilesToDir({
+        targetDir: targetShowDir,
+        showMeta,
+        seasons: Array.from(seasons),
+        overwriteShowNfo: true,
+        nasRoot: NAS_ROOT,
+      });
+      reidentifyShowResByDir.set(dirKey, showRes);
+      lastShowRes = showRes;
     }
 
     let updatedShow = null;
@@ -1848,25 +1878,38 @@ app.post('/api/media/:id/reidentify', async (req, res) => {
       await Promise.all(
         chunk.map(async (ve) => {
           if (!isSafeNasPath(ve.videoPath)) return;
+          const safeSeason = parseSeasonNumber(ve.season, 1);
           const episodeMeta = await fetchTmdbEpisodeDetails({
             tmdbId: String(tmdbId),
             showMeta,
-            season: ve.season,
+            season: safeSeason,
             episode: ve.episode,
           });
+          const targetShowDir = resolveTargetShowDir(path.dirname(ve.videoPath), {
+            nasRoot: NAS_ROOT,
+          });
+          const dirKey = path.resolve(targetShowDir).toLowerCase();
+          const preShowRes = reidentifyShowResByDir.get(dirKey);
           const writeResult = await writeNovaFilesToNas({
             videoPath: ve.videoPath,
             type: 'episode',
             showMeta,
             episodeMeta,
             nasRoot: NAS_ROOT,
+            skipShowNfo: true,
           });
+          const mergedWriteResult = {
+            ...writeResult,
+            showNfoPath: preShowRes?.showNfoPath || writeResult.showNfoPath,
+            posterPath: preShowRes?.posterPath || writeResult.posterPath,
+            fanartPath: preShowRes?.fanartPath || writeResult.fanartPath,
+          };
           updatedShow = await upsertGeneratedMediaIntoLibrary({
             resolvedVideoPath: ve.videoPath,
             type: 'episode',
             showMeta,
             episodeMeta,
-            writeResult,
+            writeResult: mergedWriteResult,
           });
         })
       );

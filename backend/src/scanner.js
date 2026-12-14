@@ -10,6 +10,7 @@ import {
   parseCleanFilename,
   normalizeSeriesTitle,
   isIgnoredNfoFileName,
+  isSampleVideoFileName,
   stripSeasonFolders,
   extractSeasonEpisodeFromPath,
   resolveSeriesRootFolder,
@@ -294,7 +295,7 @@ export async function scanNasDirectory(nasRoot, onProgress = () => {}, options =
 
       if (IMAGE_EXTENSIONS.has(ext)) {
         fileMap.set(lowerName, fullPath);
-      } else if (VIDEO_EXTENSIONS.has(ext)) {
+      } else if (VIDEO_EXTENSIONS.has(ext) && !isSampleVideoFileName(entry.name)) {
         videos.push({ name: entry.name, fullPath, ext: ext.slice(1).toUpperCase() });
       } else if (lowerName.endsWith('.nfo')) {
         // Ignore generic `movie.nfo` everywhere (`*.archos.nfo` already holds movie/series metadata)
