@@ -1,9 +1,15 @@
 package com.cinemanas.tv.data
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -14,12 +20,15 @@ import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
 
+data class CatalogSnapshot(
+    val baseUrl: String,
+    val items: List<MediaItem>,
+    val facets: FacetsResponse,
+    val fetchedAtMs: Long,
+)
+
 class ApiClient(
-    val okHttpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .writeTimeout(15, TimeUnit.SECONDS)
-        .build(),
+    val okHttpClient: OkHttpClient = defaultOkHttpClient(),
 ) {
     val json: Json = Json {
         ignoreUnknownKeys = true
@@ -28,6 +37,85 @@ class ApiClient(
     }
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+    private val catalogMutex = Mutex()
+    @Volatile
+    private var cachedCatalog: CatalogSnapshot? = null
+    @Volatile
+    private var cachedProgressBaseUrl: String? = null
+    @Volatile
+    private var cachedProgress: List<WatchProgressEntry>? = null
+
+    fun peekCatalog(baseUrl: String): CatalogSnapshot? {
+        val clean = cleanBase(baseUrl)
+        val snap = cachedCatalog ?: return null
+        return if (snap.baseUrl == clean) snap else null
+    }
+
+    fun peekProgress(baseUrl: String): List<WatchProgressEntry>? {
+        val clean = cleanBase(baseUrl)
+        return if (cachedProgressBaseUrl == clean) cachedProgress else null
+    }
+
+    fun invalidateCatalog() {
+        cachedCatalog = null
+    }
+
+    fun invalidateProgress() {
+        cachedProgress = null
+    }
+
+    /**
+     * Carica (o restituisce dalla cache in RAM) l'intero catalogo + facets con una sola chiamata parallela,
+     * evitando di scaricare /api/media più volte su Home, Film, Serie TV e Cerca.
+     */
+    suspend fun getCatalogSnapshot(
+        baseUrl: String,
+        forceRefresh: Boolean = false,
+    ): CatalogSnapshot {
+        val clean = cleanBase(baseUrl)
+        if (!forceRefresh) {
+            cachedCatalog?.let { snap ->
+                if (snap.baseUrl == clean) return snap
+            }
+        }
+        return catalogMutex.withLock {
+            if (!forceRefresh) {
+                cachedCatalog?.let { snap ->
+                    if (snap.baseUrl == clean) return@withLock snap
+                }
+            }
+            coroutineScope {
+                val mediaDeferred = async {
+                    getMedia(baseUrl = clean, type = "all", sort = "added_desc")
+                }
+                val facetsDeferred = async {
+                    runCatching { getFacets(clean) }.getOrDefault(FacetsResponse())
+                }
+                val snap = CatalogSnapshot(
+                    baseUrl = clean,
+                    items = mediaDeferred.await().items,
+                    facets = facetsDeferred.await(),
+                    fetchedAtMs = System.currentTimeMillis(),
+                )
+                cachedCatalog = snap
+                snap
+            }
+        }
+    }
+
+    suspend fun getProgressCached(
+        baseUrl: String,
+        forceRefresh: Boolean = false,
+    ): List<WatchProgressEntry> {
+        val clean = cleanBase(baseUrl)
+        if (!forceRefresh && cachedProgressBaseUrl == clean) {
+            cachedProgress?.let { return it }
+        }
+        val items = runCatching { getProgress(clean).items }.getOrDefault(emptyList())
+        cachedProgressBaseUrl = clean
+        cachedProgress = items
+        return items
+    }
 
     suspend fun getStatus(baseUrl: String): LibraryStatus =
         getJson("${cleanBase(baseUrl)}/api/status")
@@ -67,20 +155,28 @@ class ApiClient(
         getJson("${cleanBase(baseUrl)}/api/progress")
 
     suspend fun saveProgress(baseUrl: String, payload: WatchProgressPayload): WatchProgressResponse {
+        val clean = cleanBase(baseUrl)
         val body = json.encodeToString(payload).toRequestBody(jsonMediaType)
-        return postJson("${cleanBase(baseUrl)}/api/progress", body)
+        val res = postJson<WatchProgressResponse>("$clean/api/progress", body)
+        cachedProgressBaseUrl = clean
+        cachedProgress = res.items
+        return res
     }
 
     suspend fun deleteProgress(baseUrl: String, videoPath: String): WatchProgressResponse =
         withContext(Dispatchers.IO) {
-            val url = "${cleanBase(baseUrl)}/api/progress".toHttpUrl().newBuilder()
+            val clean = cleanBase(baseUrl)
+            val url = "$clean/api/progress".toHttpUrl().newBuilder()
                 .addQueryParameter("videoPath", videoPath)
                 .build()
             val req = Request.Builder().url(url).delete().build()
             okHttpClient.newCall(req).execute().use { resp ->
                 val text = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}: $text")
-                json.decodeFromString<WatchProgressResponse>(text)
+                val res = json.decodeFromString<WatchProgressResponse>(text)
+                cachedProgressBaseUrl = clean
+                cachedProgress = res.items
+                res
             }
         }
 
@@ -116,6 +212,65 @@ class ApiClient(
     }
 
     companion object {
+        fun defaultOkHttpClient(): OkHttpClient {
+            val dispatcher = Dispatcher().apply {
+                maxRequests = 64
+                maxRequestsPerHost = 16
+            }
+            return OkHttpClient.Builder()
+                .dispatcher(dispatcher)
+                .connectionPool(ConnectionPool(12, 5, TimeUnit.MINUTES))
+                .connectTimeout(10, TimeUnit.SECONDS)
+                .readTimeout(30, TimeUnit.SECONDS)
+                .writeTimeout(15, TimeUnit.SECONDS)
+                .build()
+        }
+
+        fun filterAndSortLocally(
+            allItems: List<MediaItem>,
+            type: String = "all",
+            genre: String = "",
+            query: String = "",
+            sort: String = "added_desc",
+        ): List<MediaItem> {
+            val qLower = query.trim().lowercase()
+            val gLower = genre.trim().lowercase()
+            val filtered = allItems.filter { item ->
+                if (type != "all" && item.type != type) return@filter false
+                if (gLower.isNotEmpty() && item.genres.none { it.equals(gLower, ignoreCase = true) }) {
+                    return@filter false
+                }
+                if (qLower.isNotEmpty()) {
+                    val match = item.title.contains(qLower, ignoreCase = true) ||
+                        item.originalTitle.contains(qLower, ignoreCase = true) ||
+                        item.overview.contains(qLower, ignoreCase = true) ||
+                        item.directors.any { it.contains(qLower, ignoreCase = true) } ||
+                        item.actors.any { it.name.contains(qLower, ignoreCase = true) } ||
+                        item.genres.any { it.contains(qLower, ignoreCase = true) } ||
+                        item.studios.any { it.contains(qLower, ignoreCase = true) } ||
+                        (item.year != null && item.year.toString() == qLower)
+                    if (!match) return@filter false
+                }
+                true
+            }
+            return when (sort) {
+                "title_asc" -> filtered.sortedBy { it.title.lowercase() }
+                "title_desc" -> filtered.sortedByDescending { it.title.lowercase() }
+                "year_desc" -> filtered.sortedWith(
+                    compareByDescending<MediaItem> { it.year ?: 0 }.thenBy { it.title.lowercase() }
+                )
+                "rating_desc" -> filtered.sortedWith(
+                    compareByDescending<MediaItem> { it.rating ?: 0.0 }.thenBy { it.title.lowercase() }
+                )
+                "added_desc" -> filtered.sortedWith(
+                    compareByDescending<MediaItem> { it.fileTimestampMs }
+                        .thenByDescending { it.fileDate }
+                        .thenBy { it.title.lowercase() }
+                )
+                else -> filtered
+            }
+        }
+
         fun cleanBase(baseUrl: String): String = SettingsRepository.normalizeServerUrl(baseUrl)
 
         fun resolveUrl(baseUrl: String, pathOrUrl: String?): String {

@@ -4,6 +4,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -60,10 +62,13 @@ import com.cinemanas.tv.ui.theme.TextPrimary
 import com.cinemanas.tv.ui.theme.TextSecondary
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     settings: AppSettings,
     apiClient: ApiClient,
+    isCompact: Boolean = false,
+    isTvDevice: Boolean = true,
     onSaveServerUrl: suspend (String) -> String,
     onSelectPlayerMode: suspend (PlayerMode) -> Unit,
     onCatalogMutated: () -> Unit,
@@ -87,13 +92,16 @@ fun SettingsScreen(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 28.dp, vertical = 22.dp),
-        verticalArrangement = Arrangement.spacedBy(22.dp)
+            .padding(
+                horizontal = if (isCompact) 14.dp else 28.dp,
+                vertical = if (isCompact) 14.dp else 22.dp,
+            ),
+        verticalArrangement = Arrangement.spacedBy(if (isCompact) 16.dp else 22.dp)
     ) {
         Text(
-            text = "Impostazioni CinemaNAS TV",
+            text = if (isTvDevice) "Impostazioni CinemaNAS TV" else "Impostazioni CinemaNAS",
             color = TextPrimary,
-            fontSize = 26.sp,
+            fontSize = if (isCompact) 22.sp else 26.sp,
             fontWeight = FontWeight.ExtraBold
         )
 
@@ -133,7 +141,10 @@ fun SettingsScreen(
                 modifier = Modifier.fillMaxWidth()
             )
 
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Button(
                     enabled = !busy,
                     onClick = {
@@ -319,7 +330,10 @@ fun SettingsScreen(
                 fontWeight = FontWeight.Bold
             )
 
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Button(
                     enabled = !busy,
                     onClick = {

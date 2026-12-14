@@ -1,7 +1,9 @@
 package com.cinemanas.tv.data
 
+import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
 
+@Immutable
 @Serializable
 data class LibraryStats(
     val totalItems: Int = 0,
@@ -20,6 +22,7 @@ data class LibraryStatus(
     val stats: LibraryStats = LibraryStats(),
 )
 
+@Immutable
 @Serializable
 data class FacetEntry(
     val name: String = "",
@@ -33,6 +36,7 @@ data class FacetTypes(
     val tvshow: Int = 0,
 )
 
+@Immutable
 @Serializable
 data class FacetsResponse(
     val types: FacetTypes = FacetTypes(),
@@ -43,6 +47,7 @@ data class FacetsResponse(
     val years: List<Int> = emptyList(),
 )
 
+@Immutable
 @Serializable
 data class Actor(
     val name: String = "",
@@ -50,6 +55,7 @@ data class Actor(
     val thumb: String = "",
 )
 
+@Immutable
 @Serializable
 data class Episode(
     val id: String = "",
@@ -66,6 +72,7 @@ data class Episode(
     val sizeBytes: Long? = null,
 )
 
+@Immutable
 @Serializable
 data class VideoFile(
     val name: String = "",
@@ -75,6 +82,7 @@ data class VideoFile(
     val sizeBytes: Long? = null,
 )
 
+@Immutable
 @Serializable
 data class MediaItem(
     val id: String = "",
@@ -108,8 +116,10 @@ data class MediaItem(
     val seasonCount: Int = 0,
     val episodeCount: Int = 0,
     val fileDate: String = "",
+    val fileTimestampMs: Long = 0L,
 )
 
+@Immutable
 @Serializable
 data class MediaDetail(
     val id: String = "",
@@ -165,6 +175,7 @@ data class SubtitlesResponse(
     val tracks: List<SubtitleTrack> = emptyList(),
 )
 
+@Immutable
 @Serializable
 data class WatchProgressEntry(
     val videoPath: String = "",

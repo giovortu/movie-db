@@ -31,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cinemanas.tv.data.ApiClient
@@ -44,6 +45,8 @@ import com.cinemanas.tv.ui.theme.SurfaceCard
 import com.cinemanas.tv.ui.theme.SurfaceElevated
 import com.cinemanas.tv.ui.theme.TextMuted
 import com.cinemanas.tv.ui.theme.TextPrimary
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private val SORT_OPTIONS = listOf(
     "added_desc" to "Recenti",
@@ -59,30 +62,32 @@ fun CatalogGridScreen(
     baseUrl: String,
     apiClient: ApiClient,
     refreshToken: Int,
+    isCompact: Boolean = false,
     onSelectMedia: (String) -> Unit,
 ) {
-    var genres by remember { mutableStateOf<List<FacetEntry>>(emptyList()) }
-    var selectedGenre by remember { mutableStateOf("") }
+    val initialSnap = remember(baseUrl) { apiClient.peekCatalog(baseUrl) }
+    var allItems by remember(baseUrl) { mutableStateOf(initialSnap?.items ?: emptyList()) }
+    var genres by remember(baseUrl) { mutableStateOf(initialSnap?.facets?.genres ?: emptyList()) }
+    var selectedGenre by remember(mediaType) { mutableStateOf("") }
     var sortBy by remember { mutableStateOf("added_desc") }
-    var items by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
+    var items by remember(mediaType, initialSnap) {
+        mutableStateOf(
+            initialSnap?.let {
+                ApiClient.filterAndSortLocally(it.items, type = mediaType, sort = "added_desc")
+            } ?: emptyList()
+        )
+    }
+    var loading by remember { mutableStateOf(initialSnap == null) }
     var error by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(baseUrl, refreshToken) {
-        genres = runCatching { apiClient.getFacets(baseUrl).genres.take(14) }
-            .getOrDefault(emptyList())
-    }
-
-    LaunchedEffect(baseUrl, mediaType, selectedGenre, sortBy, refreshToken) {
-        loading = true
+        val force = refreshToken > 0
+        if (allItems.isEmpty()) loading = true
         error = null
         try {
-            items = apiClient.getMedia(
-                baseUrl = baseUrl,
-                type = mediaType,
-                genre = selectedGenre,
-                sort = sortBy
-            ).items
+            val snap = apiClient.getCatalogSnapshot(baseUrl, forceRefresh = force)
+            allItems = snap.items
+            genres = snap.facets.genres
         } catch (e: Exception) {
             error = e.message ?: "Errore caricamento catalogo"
         } finally {
@@ -90,25 +95,38 @@ fun CatalogGridScreen(
         }
     }
 
+    LaunchedEffect(allItems, mediaType, selectedGenre, sortBy) {
+        items = withContext(Dispatchers.Default) {
+            ApiClient.filterAndSortLocally(
+                allItems = allItems,
+                type = mediaType,
+                genre = selectedGenre,
+                sort = sortBy,
+            )
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 24.dp, vertical = 18.dp)
+            .padding(
+                horizontal = if (isCompact) 14.dp else 24.dp,
+                vertical = if (isCompact) 12.dp else 18.dp,
+            )
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        if (isCompact) {
             Text(
                 text = "$screenTitle (${items.size})",
                 color = TextPrimary,
-                fontSize = 24.sp,
+                fontSize = 20.sp,
                 fontWeight = FontWeight.ExtraBold
             )
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SORT_OPTIONS.forEach { (key, label) ->
+            Spacer(Modifier.height(10.dp))
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(end = 12.dp)
+            ) {
+                items(SORT_OPTIONS, key = { it.first }) { (key, label) ->
                     TvFilterChip(
                         label = label,
                         selected = sortBy == key,
@@ -116,9 +134,32 @@ fun CatalogGridScreen(
                     )
                 }
             }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "$screenTitle (${items.size})",
+                    color = TextPrimary,
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SORT_OPTIONS.forEach { (key, label) ->
+                        TvFilterChip(
+                            label = label,
+                            selected = sortBy == key,
+                            onClick = { sortBy = key }
+                        )
+                    }
+                }
+            }
         }
 
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(if (isCompact) 8.dp else 12.dp))
 
         if (genres.isNotEmpty()) {
             LazyRow(
@@ -161,10 +202,10 @@ fun CatalogGridScreen(
             }
             else -> {
                 LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 152.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(20.dp),
-                    contentPadding = PaddingValues(bottom = 32.dp),
+                    columns = if (isCompact) GridCells.Fixed(3) else GridCells.Adaptive(minSize = 152.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (isCompact) 10.dp else 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (isCompact) 14.dp else 20.dp),
+                    contentPadding = PaddingValues(bottom = 28.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
                     items(items, key = { it.id }) { media ->
@@ -172,6 +213,7 @@ fun CatalogGridScreen(
                             item = media,
                             baseUrl = baseUrl,
                             onClick = { onSelectMedia(media.id) },
+                            cardWidth = Dp.Unspecified,
                         )
                     }
                 }

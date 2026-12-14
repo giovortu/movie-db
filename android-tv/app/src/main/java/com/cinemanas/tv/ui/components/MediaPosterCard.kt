@@ -1,6 +1,7 @@
 package com.cinemanas.tv.ui.components
 
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -31,16 +32,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Precision
 import com.cinemanas.tv.data.ApiClient
 import com.cinemanas.tv.data.MediaItem
 import com.cinemanas.tv.ui.theme.AccentAmber
@@ -62,18 +66,53 @@ fun MediaPosterCard(
     progressFraction: Float? = null,
     subtitleOverride: String? = null,
 ) {
+    val context = LocalContext.current
     var isFocused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(if (isFocused) 1.07f else 1f, label = "cardScale")
-    val isTv = item.type == "tvshow" || item.type == "episode"
-    val posterUrl = ApiClient.resolveUrl(
-        baseUrl,
-        item.posterUrl.ifBlank { item.remotePoster }
+    val scale by animateFloatAsState(
+        targetValue = if (isFocused) 1.06f else 1f,
+        animationSpec = tween(durationMillis = 120),
+        label = "cardScale"
     )
+    val isTv = item.type == "tvshow" || item.type == "episode"
+    val posterUrl = remember(baseUrl, item.posterUrl, item.remotePoster) {
+        ApiClient.resolveUrl(
+            baseUrl,
+            item.posterUrl.ifBlank { item.remotePoster }
+        )
+    }
+    val imageRequest = remember(posterUrl, context) {
+        if (posterUrl.isBlank()) null
+        else ImageRequest.Builder(context)
+            .data(posterUrl)
+            .size(240, 360)
+            .precision(Precision.INEXACT)
+            .allowRgb565(true)
+            .crossfade(false)
+            .build()
+    }
+    val formattedRating = remember(item.rating) {
+        item.rating?.let { String.format("%.1f", it) }
+    }
+    val subtitle = remember(subtitleOverride, item.year, isTv, item.episodeCount, item.seasonCount, item.runtime) {
+        subtitleOverride ?: buildString {
+            item.year?.let { append(it) }
+            if (isTv && item.episodeCount > 0) {
+                if (isNotEmpty()) append(" • ")
+                append("${item.seasonCount}s/${item.episodeCount}e")
+            } else if (!isTv && item.runtime != null) {
+                if (isNotEmpty()) append(" • ")
+                append("${item.runtime}m")
+            }
+        }
+    }
 
     Column(
         modifier = modifier
-            .width(cardWidth)
-            .scale(scale)
+            .then(if (cardWidth != Dp.Unspecified) Modifier.width(cardWidth) else Modifier.fillMaxWidth())
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
     ) {
         Surface(
             onClick = onClick,
@@ -83,19 +122,22 @@ fun MediaPosterCard(
                 width = if (isFocused) 3.dp else 1.dp,
                 color = if (isFocused) AccentAmber else BorderSubtle.copy(alpha = 0.45f)
             ),
-            shadowElevation = if (isFocused) 14.dp else 4.dp,
+            shadowElevation = 0.dp,
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(2f / 3f)
                 .onFocusChanged {
-                    isFocused = it.isFocused
-                    if (it.isFocused) onFocused()
+                    val nowFocused = it.isFocused
+                    if (nowFocused != isFocused) {
+                        isFocused = nowFocused
+                        if (nowFocused) onFocused()
+                    }
                 }
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
-                if (posterUrl.isNotBlank()) {
+                if (imageRequest != null) {
                     AsyncImage(
-                        model = posterUrl,
+                        model = imageRequest,
                         contentDescription = item.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -151,7 +193,7 @@ fun MediaPosterCard(
                         )
                     }
 
-                    item.rating?.let { r ->
+                    formattedRating?.let { ratingStr ->
                         Row(
                             modifier = Modifier
                                 .background(BgPrimary.copy(alpha = 0.85f), RoundedCornerShape(6.dp))
@@ -166,7 +208,7 @@ fun MediaPosterCard(
                             )
                             Spacer(Modifier.width(3.dp))
                             Text(
-                                text = String.format("%.1f", r),
+                                text = ratingStr,
                                 color = AccentAmber,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold
@@ -198,19 +240,9 @@ fun MediaPosterCard(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
-        val sub = subtitleOverride ?: buildString {
-            item.year?.let { append(it) }
-            if (isTv && item.episodeCount > 0) {
-                if (isNotEmpty()) append(" • ")
-                append("${item.seasonCount}s/${item.episodeCount}e")
-            } else if (!isTv && item.runtime != null) {
-                if (isNotEmpty()) append(" • ")
-                append("${item.runtime}m")
-            }
-        }
-        if (sub.isNotBlank()) {
+        if (subtitle.isNotBlank()) {
             Text(
-                text = sub,
+                text = subtitle,
                 color = TextMuted,
                 fontSize = 11.sp,
                 maxLines = 1,

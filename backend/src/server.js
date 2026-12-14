@@ -3,6 +3,7 @@ import cors from 'cors';
 import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { scanNasDirectory } from './scanner.js';
 import { fixSeriesInLibrary } from './seriesFixer.js';
@@ -99,6 +100,37 @@ function toRuntimeNasPath(storedPath) {
 const app = express();
 app.use(cors());
 app.use(express.json());
+
+// Comprime automaticamente le risposte JSON > 2KB con gzip (OkHttp / browser) per velocizzare TV e mobile
+app.use((req, res, next) => {
+  const acceptEncoding = String(req.headers['accept-encoding'] || '');
+  if (!acceptEncoding.includes('gzip')) {
+    return next();
+  }
+  const origJson = res.json.bind(res);
+  res.json = (body) => {
+    const payload = Buffer.from(JSON.stringify(body), 'utf8');
+    if (payload.length < 2048) {
+      return origJson(body);
+    }
+    zlib.gzip(payload, (err, compressed) => {
+      if (err || res.headersSent) {
+        if (!res.headersSent) {
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.send(payload);
+        }
+        return;
+      }
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Vary', 'Accept-Encoding');
+      res.setHeader('Content-Length', String(compressed.length));
+      res.send(compressed);
+    });
+    return res;
+  };
+  return next();
+});
 
 let library = {
   scannedAt: null,

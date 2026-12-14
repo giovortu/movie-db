@@ -18,7 +18,9 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -29,7 +31,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cinemanas.tv.data.ApiClient
-import com.cinemanas.tv.data.FacetsResponse
+import com.cinemanas.tv.data.CatalogSnapshot
 import com.cinemanas.tv.data.MediaItem
 import com.cinemanas.tv.data.WatchProgressEntry
 import com.cinemanas.tv.player.formatTimeMs
@@ -40,72 +42,133 @@ import com.cinemanas.tv.ui.theme.AccentRose
 import com.cinemanas.tv.ui.theme.BgPrimary
 import com.cinemanas.tv.ui.theme.TextMuted
 import com.cinemanas.tv.ui.theme.TextPrimary
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
+@Immutable
 private data class HomeRow(
     val title: String,
     val items: List<MediaItem>,
 )
 
+private fun buildHomeRows(snap: CatalogSnapshot): List<HomeRow> {
+    val allRecent = snap.items
+    val builtRows = mutableListOf<HomeRow>()
+
+    if (allRecent.isNotEmpty()) {
+        builtRows.add(HomeRow("Aggiunti di recente", allRecent.take(20)))
+    }
+
+    val topMovies = ApiClient.filterAndSortLocally(
+        allItems = allRecent,
+        type = "movie",
+        sort = "rating_desc",
+    ).take(20)
+    if (topMovies.isNotEmpty()) {
+        builtRows.add(HomeRow("Film più votati", topMovies))
+    }
+
+    val recentSeries = allRecent.filter { it.type == "tvshow" }.take(20)
+    if (recentSeries.isNotEmpty()) {
+        builtRows.add(HomeRow("Serie TV", recentSeries))
+    }
+
+    for (genre in snap.facets.genres.take(3)) {
+        val gItems = allRecent.filter { m ->
+            m.genres.any { it.equals(genre.name, ignoreCase = true) }
+        }
+        if (gItems.size >= 3) {
+            builtRows.add(HomeRow(genre.name, gItems.take(20)))
+        }
+    }
+
+    return builtRows
+}
+
+@Composable
+private fun DebouncedHeroBanner(
+    heroCandidateState: MutableState<MediaItem?>,
+    baseUrl: String,
+    isCompact: Boolean,
+    onSelectMedia: (String) -> Unit,
+) {
+    val candidate = heroCandidateState.value
+    var displayed by remember { mutableStateOf(candidate) }
+
+    LaunchedEffect(candidate) {
+        if (displayed == null || candidate == null) {
+            displayed = candidate
+        } else if (displayed?.id != candidate.id) {
+            delay(220)
+            displayed = candidate
+        }
+    }
+
+    HeroBanner(
+        item = displayed,
+        baseUrl = baseUrl,
+        isCompact = isCompact,
+        onClick = if (isCompact) {
+            { displayed?.id?.let(onSelectMedia) }
+        } else null,
+    )
+}
+
 @Composable
 fun HomeScreen(
     baseUrl: String,
     apiClient: ApiClient,
-    refreshToken: Int,
+    catalogRefreshToken: Int,
+    progressRefreshToken: Int,
+    isCompact: Boolean = false,
     onSelectMedia: (String) -> Unit,
     onResumeProgress: (WatchProgressEntry) -> Unit,
     onOpenSettings: () -> Unit,
 ) {
-    var loading by remember { mutableStateOf(true) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var progressItems by remember { mutableStateOf<List<WatchProgressEntry>>(emptyList()) }
-    var rows by remember { mutableStateOf<List<HomeRow>>(emptyList()) }
-    var heroItem by remember { mutableStateOf<MediaItem?>(null) }
+    val initialSnap = remember(baseUrl) { apiClient.peekCatalog(baseUrl) }
+    val initialRows = remember(initialSnap) { initialSnap?.let { buildHomeRows(it) } ?: emptyList() }
 
-    LaunchedEffect(baseUrl, refreshToken) {
-        loading = true
+    var loading by remember { mutableStateOf(initialSnap == null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var progressItems by remember {
+        mutableStateOf(apiClient.peekProgress(baseUrl) ?: emptyList())
+    }
+    var rows by remember { mutableStateOf(initialRows) }
+    val heroCandidateState = remember {
+        mutableStateOf(initialSnap?.items?.firstOrNull())
+    }
+
+    LaunchedEffect(baseUrl, catalogRefreshToken) {
+        val force = catalogRefreshToken > 0
+        if (rows.isEmpty()) loading = true
         error = null
         try {
-            val recentRes = apiClient.getMedia(baseUrl, type = "all", sort = "added_desc")
-            val topMoviesRes = apiClient.getMedia(baseUrl, type = "movie", sort = "rating_desc")
-            val seriesRes = apiClient.getMedia(baseUrl, type = "tvshow", sort = "added_desc")
-            val facets: FacetsResponse = runCatching { apiClient.getFacets(baseUrl) }
-                .getOrDefault(FacetsResponse())
-            val progressRes = runCatching { apiClient.getProgress(baseUrl).items }
-                .getOrDefault(emptyList())
-
-            progressItems = progressRes
-
-            val builtRows = mutableListOf<HomeRow>()
-            if (recentRes.items.isNotEmpty()) {
-                builtRows.add(HomeRow("Aggiunti di recente", recentRes.items.take(20)))
+            val (snap, prog) = coroutineScope {
+                val snapDef = async { apiClient.getCatalogSnapshot(baseUrl, forceRefresh = force) }
+                val progDef = async { apiClient.getProgressCached(baseUrl, forceRefresh = force) }
+                snapDef.await() to progDef.await()
             }
-            if (topMoviesRes.items.isNotEmpty()) {
-                builtRows.add(HomeRow("Film più votati", topMoviesRes.items.take(20)))
+            val builtRows = withContext(Dispatchers.Default) {
+                buildHomeRows(snap)
             }
-            if (seriesRes.items.isNotEmpty()) {
-                builtRows.add(HomeRow("Serie TV", seriesRes.items.take(20)))
-            }
-
-            // Top 3 genres
-            for (genre in facets.genres.take(3)) {
-                val gItems = recentRes.items.filter { m ->
-                    m.genres.any { it.equals(genre.name, ignoreCase = true) }
-                }
-                if (gItems.size >= 3) {
-                    builtRows.add(HomeRow(genre.name, gItems.take(20)))
-                }
-            }
-
+            progressItems = prog
             rows = builtRows
-            if (heroItem == null) {
-                heroItem = recentRes.items.firstOrNull()
-                    ?: topMoviesRes.items.firstOrNull()
-                    ?: seriesRes.items.firstOrNull()
+            if (heroCandidateState.value == null) {
+                heroCandidateState.value = snap.items.firstOrNull()
             }
         } catch (e: Exception) {
             error = e.message ?: "Impossibile connettersi a $baseUrl"
         } finally {
             loading = false
+        }
+    }
+
+    LaunchedEffect(baseUrl, progressRefreshToken) {
+        if (progressRefreshToken > 0) {
+            progressItems = apiClient.getProgressCached(baseUrl, forceRefresh = true)
         }
     }
 
@@ -149,49 +212,63 @@ fun HomeScreen(
         }
 
         else -> {
+            val horizontalPad = if (isCompact) 14.dp else 24.dp
+            val rowCardWidth = if (isCompact) 118.dp else 156.dp
+            val rowSpacing = if (isCompact) 10.dp else 14.dp
+
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 24.dp),
-                contentPadding = PaddingValues(top = 18.dp, bottom = 36.dp),
-                verticalArrangement = Arrangement.spacedBy(22.dp)
+                    .padding(horizontal = horizontalPad),
+                contentPadding = PaddingValues(top = if (isCompact) 12.dp else 18.dp, bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(if (isCompact) 18.dp else 22.dp)
             ) {
-                item {
-                    HeroBanner(item = heroItem, baseUrl = baseUrl)
+                item(key = "hero_banner") {
+                    DebouncedHeroBanner(
+                        heroCandidateState = heroCandidateState,
+                        baseUrl = baseUrl,
+                        isCompact = isCompact,
+                        onSelectMedia = onSelectMedia,
+                    )
                 }
 
                 if (progressItems.isNotEmpty()) {
-                    item {
+                    item(key = "continue_watching") {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text(
                                 text = "Continua a guardare",
                                 color = AccentAmber,
-                                fontSize = 18.sp,
+                                fontSize = if (isCompact) 16.sp else 18.sp,
                                 fontWeight = FontWeight.Bold
                             )
                             LazyRow(
-                                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                                contentPadding = PaddingValues(end = 24.dp)
+                                horizontalArrangement = Arrangement.spacedBy(rowSpacing),
+                                contentPadding = PaddingValues(end = horizontalPad)
                             ) {
                                 items(progressItems, key = { it.videoPath }) { prog ->
-                                    val pseudoItem = MediaItem(
-                                        id = prog.itemId,
-                                        type = prog.type,
-                                        title = prog.title,
-                                        posterUrl = prog.posterUrl,
-                                        remotePoster = prog.remotePoster,
-                                    )
-                                    val subText = buildString {
-                                        if (prog.subtitle.isNotBlank()) {
-                                            append(prog.subtitle)
-                                            append(" • ")
+                                    val pseudoItem = remember(prog) {
+                                        MediaItem(
+                                            id = prog.itemId,
+                                            type = prog.type,
+                                            title = prog.title,
+                                            posterUrl = prog.posterUrl,
+                                            remotePoster = prog.remotePoster,
+                                        )
+                                    }
+                                    val subText = remember(prog.subtitle, prog.positionMs) {
+                                        buildString {
+                                            if (prog.subtitle.isNotBlank()) {
+                                                append(prog.subtitle)
+                                                append(" • ")
+                                            }
+                                            append(formatTimeMs(prog.positionMs))
                                         }
-                                        append(formatTimeMs(prog.positionMs))
                                     }
                                     MediaPosterCard(
                                         item = pseudoItem,
                                         baseUrl = baseUrl,
                                         onClick = { onResumeProgress(prog) },
+                                        cardWidth = rowCardWidth,
                                         progressFraction = prog.progressFraction,
                                         subtitleOverride = subText,
                                     )
@@ -211,20 +288,21 @@ fun HomeScreen(
                             Text(
                                 text = row.title,
                                 color = TextPrimary,
-                                fontSize = 18.sp,
+                                fontSize = if (isCompact) 16.sp else 18.sp,
                                 fontWeight = FontWeight.Bold
                             )
                         }
                         LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                            contentPadding = PaddingValues(end = 24.dp)
+                            horizontalArrangement = Arrangement.spacedBy(rowSpacing),
+                            contentPadding = PaddingValues(end = horizontalPad)
                         ) {
                             items(row.items, key = { "${row.title}_${it.id}" }) { media ->
                                 MediaPosterCard(
                                     item = media,
                                     baseUrl = baseUrl,
                                     onClick = { onSelectMedia(media.id) },
-                                    onFocused = { heroItem = media }
+                                    onFocused = { heroCandidateState.value = media },
+                                    cardWidth = rowCardWidth,
                                 )
                             }
                         }
