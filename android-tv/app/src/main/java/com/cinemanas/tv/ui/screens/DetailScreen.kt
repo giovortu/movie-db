@@ -6,6 +6,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -48,11 +51,14 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Precision
 import com.cinemanas.tv.data.ApiClient
 import com.cinemanas.tv.data.Episode
 import com.cinemanas.tv.data.MediaDetail
@@ -71,7 +77,10 @@ import com.cinemanas.tv.ui.theme.SurfaceElevated
 import com.cinemanas.tv.ui.theme.TextMuted
 import com.cinemanas.tv.ui.theme.TextPrimary
 import com.cinemanas.tv.ui.theme.TextSecondary
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DetailScreen(
     itemId: String,
@@ -79,6 +88,8 @@ fun DetailScreen(
     apiClient: ApiClient,
     playerMode: PlayerMode,
     refreshToken: Int,
+    isCompact: Boolean = false,
+    isTvDevice: Boolean = true,
     onPlayConfigured: (PlaybackRequest) -> Unit,
     onPlayExoPlayer: (PlaybackRequest) -> Unit,
     onPlayExternal: (PlayableItem, Long, MediaDetail) -> Unit,
@@ -94,10 +105,16 @@ fun DetailScreen(
     BackHandler(onBack = onBack)
 
     LaunchedEffect(itemId, baseUrl, refreshToken) {
-        loading = true
+        if (detail == null) loading = true
         error = null
         try {
-            val d = apiClient.getMediaDetail(baseUrl, itemId)
+            val (d, prog) = coroutineScope {
+                val detailDef = async { apiClient.getMediaDetail(baseUrl, itemId) }
+                val progDef = async {
+                    apiClient.getProgressCached(baseUrl, forceRefresh = refreshToken > 0)
+                }
+                detailDef.await() to progDef.await()
+            }
             detail = d
             if (d.episodes.isNotEmpty()) {
                 val seasons = d.episodes.map { it.season }.distinct().sorted()
@@ -105,7 +122,6 @@ fun DetailScreen(
                     selectedSeason = seasons.firstOrNull() ?: 1
                 }
             }
-            val prog = runCatching { apiClient.getProgress(baseUrl).items }.getOrDefault(emptyList())
             progressMap = prog.associateBy { it.videoPath.replace("\\", "/").lowercase() }
         } catch (e: Exception) {
             error = e.message ?: "Errore caricamento scheda"
@@ -137,11 +153,36 @@ fun DetailScreen(
         detail != null -> {
             val d = detail!!
             val isTv = d.type == "tvshow"
-            val fanart = ApiClient.resolveUrl(
-                baseUrl,
-                d.fanartUrl.ifBlank { d.remoteFanart }.ifBlank { d.posterUrl }
-            )
-            val poster = ApiClient.resolveUrl(baseUrl, d.posterUrl.ifBlank { d.remotePoster })
+            val context = LocalContext.current
+            val fanart = remember(baseUrl, d.fanartUrl, d.remoteFanart, d.posterUrl) {
+                ApiClient.resolveUrl(
+                    baseUrl,
+                    d.fanartUrl.ifBlank { d.remoteFanart }.ifBlank { d.posterUrl }
+                )
+            }
+            val poster = remember(baseUrl, d.posterUrl, d.remotePoster) {
+                ApiClient.resolveUrl(baseUrl, d.posterUrl.ifBlank { d.remotePoster })
+            }
+            val fanartRequest = remember(fanart, context) {
+                if (fanart.isBlank()) null
+                else ImageRequest.Builder(context)
+                    .data(fanart)
+                    .size(960, 540)
+                    .precision(Precision.INEXACT)
+                    .allowRgb565(true)
+                    .crossfade(150)
+                    .build()
+            }
+            val posterRequest = remember(poster, context) {
+                if (poster.isBlank()) null
+                else ImageRequest.Builder(context)
+                    .data(poster)
+                    .size(300, 450)
+                    .precision(Precision.INEXACT)
+                    .allowRgb565(true)
+                    .crossfade(false)
+                    .build()
+            }
             val seasons = remember(d.episodes) {
                 d.episodes.map { it.season }.distinct().sorted()
             }
@@ -196,9 +237,9 @@ fun DetailScreen(
             }
 
             Box(modifier = Modifier.fillMaxSize().background(BgPrimary)) {
-                if (fanart.isNotBlank()) {
+                if (fanartRequest != null) {
                     AsyncImage(
-                        model = fanart,
+                        model = fanartRequest,
                         contentDescription = d.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -219,131 +260,78 @@ fun DetailScreen(
                 )
 
                 LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 36.dp, vertical = 26.dp),
-                    verticalArrangement = Arrangement.spacedBy(20.dp)
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(if (!isTvDevice) Modifier.systemBarsPadding() else Modifier),
+                    contentPadding = PaddingValues(
+                        horizontal = if (isCompact) 16.dp else 36.dp,
+                        vertical = if (isCompact) 14.dp else 26.dp,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(if (isCompact) 16.dp else 20.dp)
                 ) {
                     // Header row: Poster + Title + Metadata + Action Buttons
                     item {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(24.dp),
-                            verticalAlignment = Alignment.Top
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .width(190.dp)
-                                    .aspectRatio(2f / 3f)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(SurfaceCard)
+                        val headerActionButtons: @Composable () -> Unit = {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                if (poster.isNotBlank()) {
-                                    AsyncImage(
-                                        model = poster,
-                                        contentDescription = d.title,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
+                                OutlinedButton(onClick = onBack) {
+                                    Icon(Icons.AutoMirrored.Filled.ArrowBack, null)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Indietro")
                                 }
-                            }
 
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .background(
-                                                if (isTv) AccentIndigo else AccentAmber,
-                                                RoundedCornerShape(6.dp)
+                                if (!isTv) {
+                                    val req = buildMovieRequest()
+                                    if (req != null) {
+                                        val prog = progressForPath(req.queue.first().videoPath)
+                                        Button(
+                                            onClick = { onPlayConfigured(req) },
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = AccentEmerald,
+                                                contentColor = BgPrimary
                                             )
-                                            .padding(horizontal = 8.dp, vertical = 3.dp)
-                                    ) {
-                                        Text(
-                                            text = if (isTv) "SERIE TV" else "FILM",
-                                            color = if (isTv) Color.White else BgPrimary,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.ExtraBold
-                                        )
-                                    }
-                                    d.year?.let {
-                                        Text("$it", color = TextSecondary, fontSize = 14.sp)
-                                    }
-                                    d.rating?.let { r ->
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Icon(Icons.Default.Star, null, tint = AccentAmber, modifier = Modifier.size(16.dp))
-                                            Spacer(Modifier.width(4.dp))
-                                            Text(String.format("%.1f / 10", r), color = AccentAmber, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                        ) {
+                                            Icon(Icons.Default.PlayArrow, null)
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                text = if (prog != null && prog.positionMs > 0L) {
+                                                    "Riprendi (${formatTimeMs(prog.positionMs)}) • ${playerMode.label.substringBefore(" ")}"
+                                                } else {
+                                                    "Riproduci (${playerMode.label.substringBefore(" ")})"
+                                                },
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+
+                                        if (playerMode != PlayerMode.EXOPLAYER) {
+                                            Button(
+                                                onClick = { onPlayExoPlayer(req) },
+                                                colors = ButtonDefaults.buttonColors(containerColor = SurfaceElevated)
+                                            ) {
+                                                Icon(Icons.Default.PlayArrow, null, tint = AccentAmber)
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("Player Integrato", color = TextPrimary)
+                                            }
+                                        } else {
+                                            Button(
+                                                onClick = {
+                                                    onPlayExternal(req.queue.first(), req.startPositionMs, d)
+                                                },
+                                                colors = ButtonDefaults.buttonColors(containerColor = SurfaceElevated)
+                                            ) {
+                                                Icon(Icons.Default.OpenInNew, null, tint = AccentAmber)
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("VLC / Nova", color = TextPrimary)
+                                            }
                                         }
                                     }
-                                    if (isTv && d.episodeCount > 0) {
-                                        Text(
-                                            "${d.seasonCount} Stag. • ${d.episodeCount} Ep.",
-                                            color = AccentIndigo,
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                    } else if (!isTv && d.runtime != null) {
-                                        Text("${d.runtime} min", color = TextSecondary, fontSize = 14.sp)
-                                    }
-                                }
-
-                                Text(
-                                    text = d.title,
-                                    color = TextPrimary,
-                                    fontSize = 32.sp,
-                                    fontWeight = FontWeight.ExtraBold
-                                )
-
-                                if (d.genres.isNotEmpty()) {
-                                    Text(
-                                        text = d.genres.joinToString(" • "),
-                                        color = AccentAmber,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                }
-
-                                if (d.overview.isNotBlank()) {
-                                    Text(
-                                        text = d.overview,
-                                        color = TextSecondary,
-                                        fontSize = 14.sp,
-                                        lineHeight = 20.sp,
-                                        maxLines = 5,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-
-                                if (d.directors.isNotEmpty()) {
-                                    Text(
-                                        text = "Regia: ${d.directors.take(3).joinToString(", ")}",
-                                        color = TextMuted,
-                                        fontSize = 12.sp
-                                    )
-                                }
-
-                                Spacer(Modifier.height(4.dp))
-
-                                // Action Buttons
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    OutlinedButton(onClick = onBack) {
-                                        Icon(Icons.AutoMirrored.Filled.ArrowBack, null)
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Indietro")
-                                    }
-
-                                    if (!isTv) {
-                                        val req = buildMovieRequest()
+                                } else {
+                                    val firstEp = d.episodes.firstOrNull { it.videoPath.isNotBlank() }
+                                    if (firstEp != null) {
+                                        val req = buildEpisodeRequest(firstEp)
                                         if (req != null) {
-                                            val prog = progressForPath(req.queue.first().videoPath)
                                             Button(
                                                 onClick = { onPlayConfigured(req) },
                                                 colors = ButtonDefaults.buttonColors(
@@ -354,73 +342,241 @@ fun DetailScreen(
                                                 Icon(Icons.Default.PlayArrow, null)
                                                 Spacer(Modifier.width(6.dp))
                                                 Text(
-                                                    text = if (prog != null && prog.positionMs > 0L) {
-                                                        "Riprendi (${formatTimeMs(prog.positionMs)}) • ${playerMode.label.substringBefore(" ")}"
-                                                    } else {
-                                                        "Riproduci (${playerMode.label.substringBefore(" ")})"
-                                                    },
+                                                    "Riproduci S${firstEp.season.toString().padStart(2, '0')}E${firstEp.episode.toString().padStart(2, '0')}",
                                                     fontWeight = FontWeight.Bold
                                                 )
                                             }
-
-                                            if (playerMode != PlayerMode.EXOPLAYER) {
-                                                Button(
-                                                    onClick = { onPlayExoPlayer(req) },
-                                                    colors = ButtonDefaults.buttonColors(containerColor = SurfaceElevated)
-                                                ) {
-                                                    Icon(Icons.Default.PlayArrow, null, tint = AccentAmber)
-                                                    Spacer(Modifier.width(4.dp))
-                                                    Text("Player Integrato", color = TextPrimary)
-                                                }
-                                            } else {
-                                                Button(
-                                                    onClick = {
-                                                        onPlayExternal(req.queue.first(), req.startPositionMs, d)
-                                                    },
-                                                    colors = ButtonDefaults.buttonColors(containerColor = SurfaceElevated)
-                                                ) {
-                                                    Icon(Icons.Default.OpenInNew, null, tint = AccentAmber)
-                                                    Spacer(Modifier.width(4.dp))
-                                                    Text("VLC / Nova", color = TextPrimary)
-                                                }
-                                            }
-                                        }
-                                    } else {
-                                        // TV Series actions: Full Series M3U + First/Resume episode
-                                        val firstEp = d.episodes.firstOrNull { it.videoPath.isNotBlank() }
-                                        if (firstEp != null) {
-                                            val req = buildEpisodeRequest(firstEp)
-                                            if (req != null) {
-                                                Button(
-                                                    onClick = { onPlayConfigured(req) },
-                                                    colors = ButtonDefaults.buttonColors(
-                                                        containerColor = AccentEmerald,
-                                                        contentColor = BgPrimary
-                                                    )
-                                                ) {
-                                                    Icon(Icons.Default.PlayArrow, null)
-                                                    Spacer(Modifier.width(6.dp))
-                                                    Text(
-                                                        "Riproduci S${firstEp.season.toString().padStart(2, '0')}E${firstEp.episode.toString().padStart(2, '0')}",
-                                                        fontWeight = FontWeight.Bold
-                                                    )
-                                                }
-                                            }
-                                        }
-                                        if (d.episodes.any { it.videoPath.isNotBlank() } || d.videoFiles.isNotEmpty()) {
-                                            Button(
-                                                onClick = { onPlaySeriesM3u(d, null) },
-                                                colors = ButtonDefaults.buttonColors(
-                                                    containerColor = AccentAmber,
-                                                    contentColor = BgPrimary
-                                                )
-                                            ) {
-                                                Icon(Icons.Default.PlaylistPlay, null)
-                                                Spacer(Modifier.width(6.dp))
-                                                Text("Serie completa (.m3u)", fontWeight = FontWeight.Bold)
-                                            }
                                         }
                                     }
+                                    if (d.episodes.any { it.videoPath.isNotBlank() } || d.videoFiles.isNotEmpty()) {
+                                        Button(
+                                            onClick = { onPlaySeriesM3u(d, null) },
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = AccentAmber,
+                                                contentColor = BgPrimary
+                                            )
+                                        ) {
+                                            Icon(Icons.Default.PlaylistPlay, null)
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Serie completa (.m3u)", fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (isCompact) {
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                    verticalAlignment = Alignment.Top
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(114.dp)
+                                            .aspectRatio(2f / 3f)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(SurfaceCard)
+                                    ) {
+                                        if (posterRequest != null) {
+                                            AsyncImage(
+                                                model = posterRequest,
+                                                contentDescription = d.title,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        }
+                                    }
+
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .background(
+                                                        if (isTv) AccentIndigo else AccentAmber,
+                                                        RoundedCornerShape(6.dp)
+                                                    )
+                                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                                            ) {
+                                                Text(
+                                                    text = if (isTv) "SERIE TV" else "FILM",
+                                                    color = if (isTv) Color.White else BgPrimary,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.ExtraBold
+                                                )
+                                            }
+                                            d.year?.let {
+                                                Text("$it", color = TextSecondary, fontSize = 13.sp)
+                                            }
+                                            d.rating?.let { r ->
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    Icon(Icons.Default.Star, null, tint = AccentAmber, modifier = Modifier.size(14.dp))
+                                                    Spacer(Modifier.width(3.dp))
+                                                    Text(String.format("%.1f", r), color = AccentAmber, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                                }
+                                            }
+                                            if (isTv && d.episodeCount > 0) {
+                                                Text(
+                                                    "${d.seasonCount}s • ${d.episodeCount}e",
+                                                    color = AccentIndigo,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            } else if (!isTv && d.runtime != null) {
+                                                Text("${d.runtime} min", color = TextSecondary, fontSize = 13.sp)
+                                            }
+                                        }
+
+                                        Text(
+                                            text = d.title,
+                                            color = TextPrimary,
+                                            fontSize = 22.sp,
+                                            lineHeight = 26.sp,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+
+                                        if (d.genres.isNotEmpty()) {
+                                            Text(
+                                                text = d.genres.joinToString(" • "),
+                                                color = AccentAmber,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                        }
+
+                                        if (d.directors.isNotEmpty()) {
+                                            Text(
+                                                text = "Regia: ${d.directors.take(3).joinToString(", ")}",
+                                                color = TextMuted,
+                                                fontSize = 11.sp
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (d.overview.isNotBlank()) {
+                                    Text(
+                                        text = d.overview,
+                                        color = TextSecondary,
+                                        fontSize = 13.sp,
+                                        lineHeight = 19.sp,
+                                    )
+                                }
+
+                                headerActionButtons()
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(24.dp),
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(190.dp)
+                                        .aspectRatio(2f / 3f)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(SurfaceCard)
+                                ) {
+                                    if (posterRequest != null) {
+                                        AsyncImage(
+                                            model = posterRequest,
+                                            contentDescription = d.title,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                }
+
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .background(
+                                                    if (isTv) AccentIndigo else AccentAmber,
+                                                    RoundedCornerShape(6.dp)
+                                                )
+                                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                        ) {
+                                            Text(
+                                                text = if (isTv) "SERIE TV" else "FILM",
+                                                color = if (isTv) Color.White else BgPrimary,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.ExtraBold
+                                            )
+                                        }
+                                        d.year?.let {
+                                            Text("$it", color = TextSecondary, fontSize = 14.sp)
+                                        }
+                                        d.rating?.let { r ->
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Icon(Icons.Default.Star, null, tint = AccentAmber, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text(String.format("%.1f / 10", r), color = AccentAmber, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                        if (isTv && d.episodeCount > 0) {
+                                            Text(
+                                                "${d.seasonCount} Stag. • ${d.episodeCount} Ep.",
+                                                color = AccentIndigo,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        } else if (!isTv && d.runtime != null) {
+                                            Text("${d.runtime} min", color = TextSecondary, fontSize = 14.sp)
+                                        }
+                                    }
+
+                                    Text(
+                                        text = d.title,
+                                        color = TextPrimary,
+                                        fontSize = 32.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+
+                                    if (d.genres.isNotEmpty()) {
+                                        Text(
+                                            text = d.genres.joinToString(" • "),
+                                            color = AccentAmber,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    }
+
+                                    if (d.overview.isNotBlank()) {
+                                        Text(
+                                            text = d.overview,
+                                            color = TextSecondary,
+                                            fontSize = 14.sp,
+                                            lineHeight = 20.sp,
+                                            maxLines = 5,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+
+                                    if (d.directors.isNotEmpty()) {
+                                        Text(
+                                            text = "Regia: ${d.directors.take(3).joinToString(", ")}",
+                                            color = TextMuted,
+                                            fontSize = 12.sp
+                                        )
+                                    }
+
+                                    Spacer(Modifier.height(4.dp))
+                                    headerActionButtons()
                                 }
                             }
                         }
@@ -429,33 +585,60 @@ fun DetailScreen(
                     // TV Series Seasons & Episodes
                     if (isTv && d.episodes.isNotEmpty()) {
                         item {
-                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                if (isCompact) {
                                     Text(
                                         text = "Episodi (${d.episodes.size})",
                                         color = TextPrimary,
-                                        fontSize = 20.sp,
+                                        fontSize = 18.sp,
                                         fontWeight = FontWeight.Bold
                                     )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        if (seasonEpisodes.any { it.videoPath.isNotBlank() }) {
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        items(seasons) { s ->
                                             TvFilterChip(
-                                                label = "Stagione $selectedSeason (.m3u)",
-                                                selected = false,
-                                                onClick = { onPlaySeriesM3u(d, selectedSeason) }
+                                                label = "Stagione $s",
+                                                selected = selectedSeason == s,
+                                                onClick = { selectedSeason = s }
                                             )
                                         }
-                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            items(seasons) { s ->
+                                        if (seasonEpisodes.any { it.videoPath.isNotBlank() }) {
+                                            item {
                                                 TvFilterChip(
-                                                    label = "Stagione $s",
-                                                    selected = selectedSeason == s,
-                                                    onClick = { selectedSeason = s }
+                                                    label = "Stag. $selectedSeason (.m3u)",
+                                                    selected = false,
+                                                    onClick = { onPlaySeriesM3u(d, selectedSeason) }
                                                 )
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "Episodi (${d.episodes.size})",
+                                            color = TextPrimary,
+                                            fontSize = 20.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            if (seasonEpisodes.any { it.videoPath.isNotBlank() }) {
+                                                TvFilterChip(
+                                                    label = "Stagione $selectedSeason (.m3u)",
+                                                    selected = false,
+                                                    onClick = { onPlaySeriesM3u(d, selectedSeason) }
+                                                )
+                                            }
+                                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                items(seasons) { s ->
+                                                    TvFilterChip(
+                                                        label = "Stagione $s",
+                                                        selected = selectedSeason == s,
+                                                        onClick = { selectedSeason = s }
+                                                    )
+                                                }
                                             }
                                         }
                                     }

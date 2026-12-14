@@ -8,6 +8,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -17,6 +21,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import com.cinemanas.tv.data.ApiClient
 import com.cinemanas.tv.data.AppSettings
@@ -28,6 +33,7 @@ import com.cinemanas.tv.data.SettingsRepository
 import com.cinemanas.tv.data.WatchProgressPayload
 import com.cinemanas.tv.player.ExternalPlayerLauncher
 import com.cinemanas.tv.player.PlayerScreen
+import com.cinemanas.tv.ui.components.MobileBottomNavBar
 import com.cinemanas.tv.ui.components.NavTab
 import com.cinemanas.tv.ui.components.SidebarNav
 import com.cinemanas.tv.ui.screens.CatalogGridScreen
@@ -54,15 +60,19 @@ private data class ActiveExternalMeta(
 fun CinemaNasTvApp(
     settingsRepository: SettingsRepository,
     apiClient: ApiClient,
+    isTvDevice: Boolean = false,
 ) {
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val isCompact = !isTvDevice && configuration.screenWidthDp < 600
     val scope = rememberCoroutineScope()
     val settings by settingsRepository.settingsFlow.collectAsState(initial = AppSettings())
 
     var activeTab by remember { mutableStateOf(NavTab.HOME) }
     var selectedDetailId by remember { mutableStateOf<String?>(null) }
     var activePlayback by remember { mutableStateOf<PlaybackRequest?>(null) }
-    var refreshToken by remember { mutableIntStateOf(0) }
+    var catalogRefreshToken by remember { mutableIntStateOf(0) }
+    var progressRefreshToken by remember { mutableIntStateOf(0) }
     var pendingExternalMeta by remember { mutableStateOf<ActiveExternalMeta?>(null) }
 
     val externalPlayerLauncher = rememberLauncherForActivityResult(
@@ -93,7 +103,8 @@ fun CinemaNasTvApp(
                             )
                         )
                     }
-                    refreshToken++
+                    apiClient.invalidateProgress()
+                    progressRefreshToken++
                 }
             }
         }
@@ -185,6 +196,7 @@ fun CinemaNasTvApp(
                 request = req,
                 baseUrl = settings.serverUrl,
                 apiClient = apiClient,
+                isTvDevice = isTvDevice,
                 onOpenExternal = { item, posMs ->
                     activePlayback = null
                     val extMode = if (settings.playerMode == PlayerMode.EXOPLAYER) PlayerMode.VLC else settings.playerMode
@@ -201,7 +213,8 @@ fun CinemaNasTvApp(
                 },
                 onClose = {
                     activePlayback = null
-                    refreshToken++
+                    apiClient.invalidateProgress()
+                    progressRefreshToken++
                 },
             )
         }
@@ -212,7 +225,9 @@ fun CinemaNasTvApp(
                 baseUrl = settings.serverUrl,
                 apiClient = apiClient,
                 playerMode = settings.playerMode,
-                refreshToken = refreshToken,
+                refreshToken = progressRefreshToken,
+                isCompact = isCompact,
+                isTvDevice = isTvDevice,
                 onPlayConfigured = { req -> launchConfiguredPlayback(req) },
                 onPlayExoPlayer = { req -> activePlayback = req },
                 onPlayExternal = { item, posMs, detail ->
@@ -231,86 +246,125 @@ fun CinemaNasTvApp(
                 onPlaySeriesM3u = { detail, season -> launchSeriesM3u(detail, season) },
                 onBack = {
                     selectedDetailId = null
-                    refreshToken++
                 },
             )
         }
 
         else -> {
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(BgPrimary)
-            ) {
-                SidebarNav(
-                    activeTab = activeTab,
-                    onSelectTab = { activeTab = it }
-                )
-
-                Box(modifier = Modifier.weight(1f).fillMaxSize()) {
-                    when (activeTab) {
-                        NavTab.HOME -> HomeScreen(
-                            baseUrl = settings.serverUrl,
-                            apiClient = apiClient,
-                            refreshToken = refreshToken,
-                            onSelectMedia = { selectedDetailId = it },
-                            onResumeProgress = { prog ->
-                                launchConfiguredPlayback(
-                                    PlaybackRequest(
-                                        itemId = prog.itemId,
-                                        type = prog.type,
-                                        title = prog.title,
-                                        subtitle = prog.subtitle,
-                                        posterPath = prog.posterPath,
-                                        remotePoster = prog.remotePoster,
-                                        queue = listOf(
-                                            PlayableItem(
-                                                videoPath = prog.videoPath,
-                                                title = prog.title,
-                                                subtitle = prog.subtitle,
-                                                season = prog.season,
-                                                episode = prog.episode,
-                                            )
-                                        ),
-                                        startIndex = 0,
-                                        startPositionMs = prog.positionMs,
-                                    )
+            val renderTabContent: @Composable () -> Unit = {
+                when (activeTab) {
+                    NavTab.HOME -> HomeScreen(
+                        baseUrl = settings.serverUrl,
+                        apiClient = apiClient,
+                        catalogRefreshToken = catalogRefreshToken,
+                        progressRefreshToken = progressRefreshToken,
+                        isCompact = isCompact,
+                        onSelectMedia = { selectedDetailId = it },
+                        onResumeProgress = { prog ->
+                            launchConfiguredPlayback(
+                                PlaybackRequest(
+                                    itemId = prog.itemId,
+                                    type = prog.type,
+                                    title = prog.title,
+                                    subtitle = prog.subtitle,
+                                    posterPath = prog.posterPath,
+                                    remotePoster = prog.remotePoster,
+                                    queue = listOf(
+                                        PlayableItem(
+                                            videoPath = prog.videoPath,
+                                            title = prog.title,
+                                            subtitle = prog.subtitle,
+                                            season = prog.season,
+                                            episode = prog.episode,
+                                        )
+                                    ),
+                                    startIndex = 0,
+                                    startPositionMs = prog.positionMs,
                                 )
-                            },
-                            onOpenSettings = { activeTab = NavTab.SETTINGS },
-                        )
+                            )
+                        },
+                        onOpenSettings = { activeTab = NavTab.SETTINGS },
+                    )
 
-                        NavTab.MOVIES -> CatalogGridScreen(
-                            mediaType = "movie",
-                            screenTitle = "Film",
-                            baseUrl = settings.serverUrl,
-                            apiClient = apiClient,
-                            refreshToken = refreshToken,
-                            onSelectMedia = { selectedDetailId = it },
-                        )
+                    NavTab.MOVIES -> CatalogGridScreen(
+                        mediaType = "movie",
+                        screenTitle = "Film",
+                        baseUrl = settings.serverUrl,
+                        apiClient = apiClient,
+                        refreshToken = catalogRefreshToken,
+                        isCompact = isCompact,
+                        onSelectMedia = { selectedDetailId = it },
+                    )
 
-                        NavTab.SERIES -> CatalogGridScreen(
-                            mediaType = "tvshow",
-                            screenTitle = "Serie TV",
-                            baseUrl = settings.serverUrl,
-                            apiClient = apiClient,
-                            refreshToken = refreshToken,
-                            onSelectMedia = { selectedDetailId = it },
-                        )
+                    NavTab.SERIES -> CatalogGridScreen(
+                        mediaType = "tvshow",
+                        screenTitle = "Serie TV",
+                        baseUrl = settings.serverUrl,
+                        apiClient = apiClient,
+                        refreshToken = catalogRefreshToken,
+                        isCompact = isCompact,
+                        onSelectMedia = { selectedDetailId = it },
+                    )
 
-                        NavTab.SEARCH -> SearchScreen(
-                            baseUrl = settings.serverUrl,
-                            apiClient = apiClient,
-                            onSelectMedia = { selectedDetailId = it },
-                        )
+                    NavTab.SEARCH -> SearchScreen(
+                        baseUrl = settings.serverUrl,
+                        apiClient = apiClient,
+                        isCompact = isCompact,
+                        onSelectMedia = { selectedDetailId = it },
+                    )
 
-                        NavTab.SETTINGS -> SettingsScreen(
-                            settings = settings,
-                            apiClient = apiClient,
-                            onSaveServerUrl = { settingsRepository.updateServerUrl(it) },
-                            onSelectPlayerMode = { settingsRepository.updatePlayerMode(it) },
-                            onCatalogMutated = { refreshToken++ },
+                    NavTab.SETTINGS -> SettingsScreen(
+                        settings = settings,
+                        apiClient = apiClient,
+                        isCompact = isCompact,
+                        isTvDevice = isTvDevice,
+                        onSaveServerUrl = { settingsRepository.updateServerUrl(it) },
+                        onSelectPlayerMode = { settingsRepository.updatePlayerMode(it) },
+                        onCatalogMutated = {
+                            apiClient.invalidateCatalog()
+                            apiClient.invalidateProgress()
+                            catalogRefreshToken++
+                            progressRefreshToken++
+                        },
+                    )
+                }
+            }
+
+            if (isCompact) {
+                Scaffold(
+                    containerColor = BgPrimary,
+                    bottomBar = {
+                        MobileBottomNavBar(
+                            activeTab = activeTab,
+                            onSelectTab = { activeTab = it },
                         )
+                    },
+                ) { innerPadding ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(BgPrimary)
+                            .statusBarsPadding()
+                            .padding(bottom = innerPadding.calculateBottomPadding())
+                    ) {
+                        renderTabContent()
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(BgPrimary)
+                        .then(if (!isTvDevice) Modifier.systemBarsPadding() else Modifier)
+                ) {
+                    SidebarNav(
+                        activeTab = activeTab,
+                        onSelectTab = { activeTab = it },
+                        isTvDevice = isTvDevice,
+                    )
+
+                    Box(modifier = Modifier.weight(1f).fillMaxSize()) {
+                        renderTabContent()
                     }
                 }
             }

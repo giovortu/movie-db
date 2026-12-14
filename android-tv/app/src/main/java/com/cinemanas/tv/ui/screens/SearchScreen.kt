@@ -36,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cinemanas.tv.data.ApiClient
@@ -47,12 +48,15 @@ import com.cinemanas.tv.ui.theme.BorderSubtle
 import com.cinemanas.tv.ui.theme.SurfaceCard
 import com.cinemanas.tv.ui.theme.TextMuted
 import com.cinemanas.tv.ui.theme.TextPrimary
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 @Composable
 fun SearchScreen(
     baseUrl: String,
     apiClient: ApiClient,
+    isCompact: Boolean = false,
     onSelectMedia: (String) -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
@@ -68,11 +72,32 @@ fun SearchScreen(
             loading = false
             return@LaunchedEffect
         }
-        delay(280)
+        val cached = apiClient.peekCatalog(baseUrl)
+        if (cached != null) {
+            delay(120)
+            error = null
+            results = withContext(Dispatchers.Default) {
+                ApiClient.filterAndSortLocally(
+                    allItems = cached.items,
+                    query = trimmed,
+                    sort = "title_asc",
+                )
+            }
+            loading = false
+            return@LaunchedEffect
+        }
+        delay(240)
         loading = true
         error = null
         try {
-            results = apiClient.getMedia(baseUrl = baseUrl, query = trimmed, sort = "title_asc").items
+            val snap = apiClient.getCatalogSnapshot(baseUrl)
+            results = withContext(Dispatchers.Default) {
+                ApiClient.filterAndSortLocally(
+                    allItems = snap.items,
+                    query = trimmed,
+                    sort = "title_asc",
+                )
+            }
         } catch (e: Exception) {
             error = e.message ?: "Errore ricerca"
         } finally {
@@ -83,12 +108,15 @@ fun SearchScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 24.dp, vertical = 20.dp)
+            .padding(
+                horizontal = if (isCompact) 14.dp else 24.dp,
+                vertical = if (isCompact) 12.dp else 20.dp,
+            )
     ) {
         Text(
             text = "Cerca nel catalogo",
             color = TextPrimary,
-            fontSize = 24.sp,
+            fontSize = if (isCompact) 20.sp else 24.sp,
             fontWeight = FontWeight.ExtraBold
         )
         Spacer(Modifier.height(12.dp))
@@ -157,17 +185,18 @@ fun SearchScreen(
             }
             else -> {
                 LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 152.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(20.dp),
-                    contentPadding = PaddingValues(bottom = 32.dp),
+                    columns = if (isCompact) GridCells.Fixed(3) else GridCells.Adaptive(minSize = 152.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (isCompact) 10.dp else 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (isCompact) 14.dp else 20.dp),
+                    contentPadding = PaddingValues(bottom = 28.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
                     items(results, key = { it.id }) { media ->
                         MediaPosterCard(
                             item = media,
                             baseUrl = baseUrl,
-                            onClick = { onSelectMedia(media.id) }
+                            onClick = { onSelectMedia(media.id) },
+                            cardWidth = Dp.Unspecified,
                         )
                     }
                 }

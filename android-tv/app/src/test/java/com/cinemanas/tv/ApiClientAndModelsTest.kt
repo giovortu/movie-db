@@ -4,6 +4,7 @@ import com.cinemanas.tv.data.ApiClient
 import com.cinemanas.tv.data.AppSettings
 import com.cinemanas.tv.data.LibraryStatus
 import com.cinemanas.tv.data.MediaDetail
+import com.cinemanas.tv.data.MediaItem
 import com.cinemanas.tv.data.MediaListResponse
 import com.cinemanas.tv.data.PlayerMode
 import com.cinemanas.tv.data.SettingsRepository
@@ -77,5 +78,50 @@ class ApiClientAndModelsTest {
         )
         assertEquals(0.5f, prog.items.first().progressFraction, 0.01f)
         assertTrue(PlayerMode.fromStored("NOVA") == PlayerMode.NOVA)
+    }
+
+    @Test
+    fun filterAndSortLocally_filtersByTypeGenreQueryAndSortsCorrectly() {
+        val sample = listOf(
+            MediaItem(
+                id = "1",
+                type = "movie",
+                title = "Inception",
+                year = 2010,
+                rating = 8.8,
+                genres = listOf("Fantascienza", "Azione"),
+                fileTimestampMs = 1000L,
+            ),
+            MediaItem(
+                id = "2",
+                type = "movie",
+                title = "Arrival",
+                year = 2016,
+                rating = 7.9,
+                genres = listOf("Fantascienza", "Dramma"),
+                fileTimestampMs = 3000L,
+            ),
+            MediaItem(
+                id = "3",
+                type = "tvshow",
+                title = "Severance",
+                year = 2022,
+                rating = 8.7,
+                genres = listOf("Dramma"),
+                fileTimestampMs = 2000L,
+            ),
+        )
+
+        val moviesByRating = ApiClient.filterAndSortLocally(sample, type = "movie", sort = "rating_desc")
+        assertEquals(listOf("1", "2"), moviesByRating.map { it.id })
+
+        val moviesByAdded = ApiClient.filterAndSortLocally(sample, type = "movie", sort = "added_desc")
+        assertEquals(listOf("2", "1"), moviesByAdded.map { it.id })
+
+        val dramaOnly = ApiClient.filterAndSortLocally(sample, genre = "dramma", sort = "title_asc")
+        assertEquals(listOf("2", "3"), dramaOnly.map { it.id })
+
+        val searchRes = ApiClient.filterAndSortLocally(sample, query = "2022")
+        assertEquals(listOf("3"), searchRes.map { it.id })
     }
 }

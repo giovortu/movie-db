@@ -1,19 +1,26 @@
 package com.cinemanas.tv.player
 
+import android.app.Activity
+import android.content.pm.ActivityInfo
 import android.net.Uri
 import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -24,12 +31,15 @@ import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -77,16 +87,28 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @OptIn(UnstableApi::class)
+@kotlin.OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PlayerScreen(
     request: PlaybackRequest,
     baseUrl: String,
     apiClient: ApiClient,
+    isTvDevice: Boolean = true,
     onOpenExternal: (PlayableItem, Long) -> Unit,
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
+    val activity = context as? Activity
     val scope = rememberCoroutineScope()
+    var forceLandscape by remember { mutableStateOf(false) }
+
+    DisposableEffect(isTvDevice) {
+        onDispose {
+            if (!isTvDevice) {
+                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+        }
+    }
 
     var currentIndex by remember { mutableIntStateOf(request.startIndex.coerceIn(0, (request.queue.size - 1).coerceAtLeast(0))) }
     val currentPlayable = request.queue.getOrNull(currentIndex) ?: return
@@ -224,10 +246,20 @@ fun PlayerScreen(
         onClose()
     }
 
+    val tapInteraction = remember { MutableInteractionSource() }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
+            .clickable(
+                interactionSource = tapInteraction,
+                indication = null,
+            ) {
+                if (errorMessage == null) {
+                    showOverlay = !showOverlay
+                }
+            }
             .onPreviewKeyEvent { keyEvent ->
                 if (keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
                     when (keyEvent.nativeKeyEvent.keyCode) {
@@ -291,21 +323,22 @@ fun PlayerScreen(
                             )
                         )
                     )
-                    .padding(32.dp)
+                    .then(if (!isTvDevice) Modifier.systemBarsPadding() else Modifier)
+                    .padding(if (isTvDevice) 32.dp else 18.dp)
             ) {
                 // Top Info
                 Column(modifier = Modifier.align(Alignment.TopStart)) {
                     Text(
                         text = request.title,
                         color = TextPrimary,
-                        fontSize = 26.sp,
+                        fontSize = if (isTvDevice) 26.sp else 20.sp,
                         fontWeight = FontWeight.Bold
                     )
                     if (currentPlayable.subtitle.isNotBlank()) {
                         Text(
                             text = currentPlayable.subtitle,
                             color = AccentAmber,
-                            fontSize = 16.sp,
+                            fontSize = if (isTvDevice) 16.sp else 13.sp,
                             fontWeight = FontWeight.Medium
                         )
                     }
@@ -357,21 +390,38 @@ fun PlayerScreen(
                             fontSize = 13.sp
                         )
                     }
-                    Spacer(Modifier.height(6.dp))
-                    LinearProgressIndicator(
-                        progress = { fraction },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(6.dp),
-                        color = AccentAmber,
-                        trackColor = Color(0x44FFFFFF),
-                    )
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(4.dp))
+                    if (isTvDevice || durationMs <= 0L) {
+                        LinearProgressIndicator(
+                            progress = { fraction },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp),
+                            color = AccentAmber,
+                            trackColor = Color(0x44FFFFFF),
+                        )
+                    } else {
+                        Slider(
+                            value = fraction,
+                            onValueChange = { newFrac ->
+                                val seekTarget = (newFrac * durationMs).toLong().coerceIn(0L, durationMs)
+                                positionMs = seekTarget
+                                exoPlayer.seekTo(seekTarget)
+                            },
+                            colors = SliderDefaults.colors(
+                                thumbColor = AccentAmber,
+                                activeTrackColor = AccentAmber,
+                                inactiveTrackColor = Color(0x55FFFFFF),
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    Spacer(Modifier.height(if (isTvDevice) 16.dp else 10.dp))
 
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         OutlinedButton(onClick = {
                             persistCurrentProgress()
@@ -453,7 +503,23 @@ fun PlayerScreen(
                             }
                         }
 
-                        Spacer(Modifier.weight(1f))
+                        if (!isTvDevice && activity != null) {
+                            Button(
+                                onClick = {
+                                    forceLandscape = !forceLandscape
+                                    activity.requestedOrientation = if (forceLandscape) {
+                                        ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                                    } else {
+                                        ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = SurfaceCard)
+                            ) {
+                                Icon(Icons.Default.ScreenRotation, contentDescription = "Ruota")
+                                Spacer(Modifier.width(4.dp))
+                                Text(if (forceLandscape) "Auto" else "Ruota")
+                            }
+                        }
 
                         Button(
                             onClick = {

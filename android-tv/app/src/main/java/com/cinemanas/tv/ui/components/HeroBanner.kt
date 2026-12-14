@@ -1,6 +1,7 @@
 package com.cinemanas.tv.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,17 +19,21 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Precision
 import com.cinemanas.tv.data.ApiClient
 import com.cinemanas.tv.data.MediaItem
 import com.cinemanas.tv.ui.theme.AccentAmber
@@ -43,23 +48,39 @@ import com.cinemanas.tv.ui.theme.TextSecondary
 fun HeroBanner(
     item: MediaItem?,
     baseUrl: String,
+    isCompact: Boolean = false,
+    onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(230.dp)
+            .height(if (isCompact) 205.dp else 230.dp)
             .clip(RoundedCornerShape(16.dp))
             .background(SurfaceCard)
+            .then(if (onClick != null && item != null) Modifier.clickable(onClick = onClick) else Modifier)
     ) {
         if (item != null) {
-            val backdrop = ApiClient.resolveUrl(
-                baseUrl,
-                item.fanartUrl.ifBlank { item.remoteFanart }.ifBlank { item.posterUrl }
-            )
-            if (backdrop.isNotBlank()) {
+            val context = LocalContext.current
+            val backdrop = remember(baseUrl, item.fanartUrl, item.remoteFanart, item.posterUrl) {
+                ApiClient.resolveUrl(
+                    baseUrl,
+                    item.fanartUrl.ifBlank { item.remoteFanart }.ifBlank { item.posterUrl }
+                )
+            }
+            val backdropRequest = remember(backdrop, context) {
+                if (backdrop.isBlank()) null
+                else ImageRequest.Builder(context)
+                    .data(backdrop)
+                    .size(960, 540)
+                    .precision(Precision.INEXACT)
+                    .allowRgb565(true)
+                    .crossfade(150)
+                    .build()
+            }
+            if (backdropRequest != null) {
                 AsyncImage(
-                    model = backdrop,
+                    model = backdropRequest,
                     contentDescription = item.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -95,9 +116,9 @@ fun HeroBanner(
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .fillMaxWidth(0.68f)
-                    .padding(24.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                    .fillMaxWidth(if (isCompact) 1f else 0.68f)
+                    .padding(if (isCompact) 16.dp else 24.dp),
+                verticalArrangement = Arrangement.spacedBy(if (isCompact) 5.dp else 6.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -156,9 +177,9 @@ fun HeroBanner(
                 Text(
                     text = item.title,
                     color = TextPrimary,
-                    fontSize = 28.sp,
+                    fontSize = if (isCompact) 20.sp else 28.sp,
                     fontWeight = FontWeight.ExtraBold,
-                    maxLines = 1,
+                    maxLines = if (isCompact) 2 else 1,
                     overflow = TextOverflow.Ellipsis
                 )
 
@@ -166,9 +187,9 @@ fun HeroBanner(
                     Text(
                         text = item.overview,
                         color = TextSecondary,
-                        fontSize = 13.sp,
-                        lineHeight = 18.sp,
-                        maxLines = 3,
+                        fontSize = if (isCompact) 12.sp else 13.sp,
+                        lineHeight = if (isCompact) 16.sp else 18.sp,
+                        maxLines = if (isCompact) 2 else 3,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
