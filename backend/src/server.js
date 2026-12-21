@@ -171,54 +171,126 @@ function enrichImageUrls(item) {
   };
 }
 
-async function ensureFileTimestamps(items) {
-  const missing = items.filter((item) => !item.fileTimestampMs);
-  if (missing.length === 0) return false;
+function recomputeShowVideoTimestamp(show) {
+  let maxTs = 0;
+  for (const ep of show.episodes || []) {
+    if (!ep.videoPath) continue;
+    const ts = ep.fileTimestampMs || 0;
+    if (ts > maxTs) maxTs = ts;
+  }
+  show.fileTimestampMs = maxTs;
+  show.fileDate = maxTs > 0 ? new Date(maxTs).toISOString() : '';
+}
 
-  console.log(`[Cache] Lettura datetime dei file per ${missing.length} elementi...`);
+async function ensureFileTimestamps(items, forceRefresh = false) {
+  const targetItems = forceRefresh
+    ? items
+    : items.filter((item) => !item.fileTimestampMs);
+  if (targetItems.length === 0) return false;
+
+  console.log(`[Cache] Aggiornamento datetime dei file video per ${targetItems.length} elementi...`);
+  let updatedAny = false;
   const CONCURRENCY = 25;
-  for (let i = 0; i < missing.length; i += CONCURRENCY) {
-    const batch = missing.slice(i, i + CONCURRENCY);
+  for (let i = 0; i < targetItems.length; i += CONCURRENCY) {
+    const batch = targetItems.slice(i, i + CONCURRENCY);
     await Promise.all(
       batch.map(async (item) => {
-        let maxTs = 0;
-        const candidates = [];
-        if (item.videoPath) candidates.push(toRuntimeNasPath(item.videoPath));
-        if (item.nfoPath) candidates.push(toRuntimeNasPath(item.nfoPath));
-        if (item.type === 'tvshow' && Array.isArray(item.episodes)) {
-          // Prendi gli ultimi episodi e il primo per rilevare la data di inserimento più recente
-          const sampleEps = [
-            ...item.episodes.slice(-5),
-            ...item.episodes.slice(0, 2),
-          ];
-          for (const ep of sampleEps) {
-            if (ep.videoPath) candidates.push(toRuntimeNasPath(ep.videoPath));
-            else if (ep.nfoPath) candidates.push(toRuntimeNasPath(ep.nfoPath));
+        if (item.type === 'movie') {
+          const seen = new Set();
+          const candidates = [];
+          for (const raw of [...(item.videoPaths || []), ...(item.videoPath ? [item.videoPath] : [])]) {
+            if (!raw) continue;
+            const p = toRuntimeNasPath(raw);
+            if (!VIDEO_EXTENSIONS.has(path.extname(p).toLowerCase())) continue;
+            const key = path.resolve(p).toLowerCase();
+            if (!seen.has(key)) {
+              seen.add(key);
+              candidates.push(p);
+            }
           }
-        }
-        if (candidates.length === 0 && item.folderPath) {
-          candidates.push(toRuntimeNasPath(item.folderPath));
-        }
 
-        for (const p of candidates) {
-          try {
-            const st = await fs.stat(p);
-            const ts = Math.round(st.mtimeMs || st.birthtimeMs || 0);
+          let maxTs = 0;
+          for (const p of candidates) {
+            try {
+              const st = await fs.stat(p);
+              const ts = Math.round(st.mtimeMs || st.birthtimeMs || 0);
+              if (ts > maxTs) maxTs = ts;
+            } catch {
+              // ignore
+            }
+          }
+
+          const newDate = maxTs > 0 ? new Date(maxTs).toISOString() : '';
+          if (item.fileTimestampMs !== maxTs || item.fileDate !== newDate) {
+            item.fileTimestampMs = maxTs;
+            item.fileDate = newDate;
+            updatedAny = true;
+          }
+        } else if (item.type === 'tvshow') {
+          let maxTs = 0;
+          const episodes = Array.isArray(item.episodes) ? item.episodes : [];
+          for (const ep of episodes) {
+            if (!ep.videoPath) {
+              if (ep.fileTimestampMs || ep.fileDate) {
+                ep.fileTimestampMs = 0;
+                ep.fileDate = '';
+                updatedAny = true;
+              }
+              continue;
+            }
+            const p = toRuntimeNasPath(ep.videoPath);
+            if (!VIDEO_EXTENSIONS.has(path.extname(p).toLowerCase())) {
+              if (ep.fileTimestampMs || ep.fileDate) {
+                ep.fileTimestampMs = 0;
+                ep.fileDate = '';
+                updatedAny = true;
+              }
+              continue;
+            }
+            let ts = 0;
+            try {
+              const st = await fs.stat(p);
+              ts = Math.round(st.mtimeMs || st.birthtimeMs || 0);
+            } catch {
+              // ignore
+            }
+            const epDate = ts > 0 ? new Date(ts).toISOString() : '';
+            if (ep.fileTimestampMs !== ts || ep.fileDate !== epDate) {
+              ep.fileTimestampMs = ts;
+              ep.fileDate = epDate;
+              updatedAny = true;
+            }
             if (ts > maxTs) maxTs = ts;
-          } catch {
-            // ignore
           }
-        }
 
-        if (maxTs > 0) {
-          item.fileTimestampMs = maxTs;
-          item.fileDate = new Date(maxTs).toISOString();
+          if (maxTs === 0 && episodes.length === 0 && item.folderPath) {
+            const runtimeFolder = toRuntimeNasPath(item.folderPath);
+            if (path.resolve(runtimeFolder).toLowerCase() !== path.resolve(NAS_ROOT).toLowerCase()) {
+              const folderVideos = await collectVideoFilesInFolder(runtimeFolder, false, 3);
+              for (const fv of folderVideos) {
+                try {
+                  const st = await fs.stat(fv.fullPath);
+                  const ts = Math.round(st.mtimeMs || st.birthtimeMs || 0);
+                  if (ts > maxTs) maxTs = ts;
+                } catch {
+                  // ignore
+                }
+              }
+            }
+          }
+
+          const newDate = maxTs > 0 ? new Date(maxTs).toISOString() : '';
+          if (item.fileTimestampMs !== maxTs || item.fileDate !== newDate) {
+            item.fileTimestampMs = maxTs;
+            item.fileDate = newDate;
+            updatedAny = true;
+          }
         }
       })
     );
   }
-  console.log(`[Cache] Datetime dei file aggiornati con successo.`);
-  return true;
+  console.log(`[Cache] Datetime dei file video aggiornati con successo.`);
+  return forceRefresh || updatedAny;
 }
 
 async function loadCache() {
@@ -230,9 +302,13 @@ async function loadCache() {
       console.log(
         `[Cache] Caricati ${library.items.length} elementi dalla cache (${library.scannedAt}).`
       );
-      ensureFileTimestamps(library.items)
+      const needsVideoTimestampMigration = library.timestampSource !== 'video';
+      ensureFileTimestamps(library.items, needsVideoTimestampMigration)
         .then((updated) => {
-          if (updated) saveCache(library);
+          if (updated || needsVideoTimestampMigration) {
+            library.timestampSource = 'video';
+            saveCache(library);
+          }
         })
         .catch(() => {});
       return true;
@@ -969,6 +1045,7 @@ app.delete('/api/media/:id/episodes/:episodeId', async (req, res) => {
   const seasonsSet = new Set(show.episodes.map((e) => e.season).filter((s) => s > 0));
   show.seasonCount = seasonsSet.size || (show.episodes.length > 0 ? 1 : 0);
   show.episodeCount = show.episodes.length;
+  recomputeShowVideoTimestamp(show);
 
   updateLibraryStats();
   await saveCache(library);
@@ -1013,6 +1090,7 @@ app.delete('/api/media/:id/video-file', async (req, res) => {
       const seasonsSet = new Set(item.episodes.map((e) => e.season).filter((s) => s > 0));
       item.seasonCount = seasonsSet.size || (item.episodes.length > 0 ? 1 : 0);
       item.episodeCount = item.episodes.length;
+      recomputeShowVideoTimestamp(item);
     }
   }
 
@@ -1194,14 +1272,19 @@ async function upsertGeneratedMediaIntoLibrary({
   episodeMeta,
   writeResult,
 }) {
-  let fileTimestampMs = Date.now();
-  try {
-    const st = await fs.stat(resolvedVideoPath);
-    fileTimestampMs = Math.round(st.mtimeMs || st.birthtimeMs || Date.now());
-  } catch {
-    // ignore
+  let fileTimestampMs = 0;
+  if (
+    resolvedVideoPath &&
+    VIDEO_EXTENSIONS.has(path.extname(resolvedVideoPath).toLowerCase())
+  ) {
+    try {
+      const st = await fs.stat(resolvedVideoPath);
+      fileTimestampMs = Math.round(st.mtimeMs || st.birthtimeMs || 0);
+    } catch {
+      // ignore
+    }
   }
-  const fileDate = new Date(fileTimestampMs).toISOString();
+  const fileDate = fileTimestampMs > 0 ? new Date(fileTimestampMs).toISOString() : '';
   const dirPath = path.dirname(resolvedVideoPath);
   const ext = path.extname(resolvedVideoPath);
   const resolvedVideoLower = path.resolve(resolvedVideoPath).toLowerCase();
@@ -1447,10 +1530,7 @@ async function upsertGeneratedMediaIntoLibrary({
       const seasonsSet = new Set(show.episodes.map((e) => e.season).filter((s) => s > 0));
       show.seasonCount = seasonsSet.size || 1;
       show.episodeCount = show.episodes.length;
-      if (fileTimestampMs > (show.fileTimestampMs || 0)) {
-        show.fileTimestampMs = fileTimestampMs;
-        show.fileDate = fileDate;
-      }
+      recomputeShowVideoTimestamp(show);
     }
     return show;
   }
@@ -1822,8 +1902,8 @@ app.post('/api/media/:id/reidentify', async (req, res) => {
           videoFileName: '',
           videoFormat: '',
           dateAdded: item.dateAdded || item.fileDate || '',
-          fileTimestampMs: item.fileTimestampMs || 0,
-          fileDate: item.fileDate || '',
+          fileTimestampMs: 0,
+          fileDate: '',
         };
         library.items[idx] = updated;
       }
@@ -2164,8 +2244,8 @@ app.post('/api/media/manual-nfo', async (req, res) => {
         videoFileName: '',
         videoFormat: '',
         dateAdded: nowIso,
-        fileTimestampMs: nowMs,
-        fileDate: nowIso,
+        fileTimestampMs: 0,
+        fileDate: '',
       };
 
       const existingIdx = library.items.findIndex((x) => x.id === newId);
@@ -2226,8 +2306,8 @@ app.post('/api/media/manual-nfo', async (req, res) => {
       nfoPath: showRes.showNfoPath,
       hasArchosNfo: true,
       dateAdded: nowIso,
-      fileTimestampMs: nowMs,
-      fileDate: nowIso,
+      fileTimestampMs: 0,
+      fileDate: '',
       episodes: [],
       seasonCount: 0,
       episodeCount: 0,

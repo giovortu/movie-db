@@ -186,3 +186,83 @@ test('does not steal another item poster/fanart in NAS root or shared folders', 
     await fs.rm(nasRoot, { recursive: true, force: true });
   }
 });
+
+test('uses video file timestamp instead of newer NFO timestamp for movies, TV shows, and standalone NFOs', async () => {
+  const nasRoot = await makeTempNas();
+  try {
+    const movieDate = new Date('2022-03-10T12:00:00.000Z');
+    const ep1Date = new Date('2023-01-15T10:00:00.000Z');
+    const ep2Date = new Date('2024-06-20T18:30:00.000Z');
+    const unindexedEpDate = new Date('2023-09-05T08:15:00.000Z');
+    const newerNfoDate = new Date('2026-12-20T12:00:00.000Z');
+
+    // 1. Movie with older .mkv and newer .archos.nfo
+    const movieDir = path.join(nasRoot, 'OlderMovie (2022)');
+    const movieVideo = path.join(movieDir, 'OlderMovie.mkv');
+    const movieNfo = path.join(movieDir, 'OlderMovie.archos.nfo');
+    await writeFixture(movieVideo, 'video');
+    await writeFixture(movieNfo, `<movie><title>Older Movie</title><year>2022</year></movie>`);
+    await fs.utimes(movieVideo, movieDate, movieDate);
+    await fs.utimes(movieNfo, newerNfoDate, newerNfoDate);
+
+    // 2. TV show with older episode .mkv files and newer tvshow/episode .archos.nfo files
+    const showDir = path.join(nasRoot, 'ShowWithEpisodes');
+    const showNfo = path.join(showDir, 'ShowWithEpisodes-tvshow.archos.nfo');
+    const ep1Video = path.join(showDir, 'Show.S01E01.mkv');
+    const ep1Nfo = path.join(showDir, 'Show.S01E01.archos.nfo');
+    const ep2Video = path.join(showDir, 'Show.S01E02.mkv');
+    const ep2Nfo = path.join(showDir, 'Show.S01E02.archos.nfo');
+    await writeFixture(showNfo, `<tvshow><title>Show With Episodes</title></tvshow>`);
+    await writeFixture(ep1Video, 'v1');
+    await writeFixture(ep1Nfo, `<episodedetails><title>Ep 1</title><showtitle>Show With Episodes</showtitle><season>1</season><episode>1</episode></episodedetails>`);
+    await writeFixture(ep2Video, 'v2');
+    await writeFixture(ep2Nfo, `<episodedetails><title>Ep 2</title><showtitle>Show With Episodes</showtitle><season>1</season><episode>2</episode></episodedetails>`);
+    await fs.utimes(showNfo, newerNfoDate, newerNfoDate);
+    await fs.utimes(ep1Video, ep1Date, ep1Date);
+    await fs.utimes(ep1Nfo, newerNfoDate, newerNfoDate);
+    await fs.utimes(ep2Video, ep2Date, ep2Date);
+    await fs.utimes(ep2Nfo, newerNfoDate, newerNfoDate);
+
+    // 3. TV show with only tvshow.archos.nfo and unindexed video in Season 01/
+    const unindexedShowDir = path.join(nasRoot, 'UnindexedShow');
+    const unindexedShowNfo = path.join(unindexedShowDir, 'UnindexedShow-tvshow.archos.nfo');
+    const unindexedVideo = path.join(unindexedShowDir, 'Season 01', 'Unindexed.S01E01.mkv');
+    await writeFixture(unindexedShowNfo, `<tvshow><title>Unindexed Show</title></tvshow>`);
+    await writeFixture(unindexedVideo, 'v');
+    await fs.utimes(unindexedShowNfo, newerNfoDate, newerNfoDate);
+    await fs.utimes(unindexedVideo, unindexedEpDate, unindexedEpDate);
+
+    // 4. Standalone NFO without any video file
+    const standaloneDir = path.join(nasRoot, 'StandaloneMovie');
+    const standaloneNfo = path.join(standaloneDir, 'StandaloneMovie.archos.nfo');
+    await writeFixture(standaloneNfo, `<movie><title>Standalone Movie</title><year>2025</year></movie>`);
+    await fs.utimes(standaloneNfo, newerNfoDate, newerNfoDate);
+
+    const lib = await scanNasDirectory(nasRoot);
+    assert.equal(lib.timestampSource, 'video');
+
+    const movie = lib.items.find((x) => x.title === 'Older Movie');
+    assert.ok(movie);
+    assert.ok(Math.abs(movie.fileTimestampMs - movieDate.getTime()) <= 1000);
+    assert.equal(movie.fileDate.slice(0, 10), '2022-03-10');
+
+    const show = lib.items.find((x) => x.title === 'Show With Episodes');
+    assert.ok(show);
+    assert.ok(Math.abs(show.fileTimestampMs - ep2Date.getTime()) <= 1000);
+    assert.equal(show.fileDate.slice(0, 10), '2024-06-20');
+    assert.ok(Math.abs(show.episodes[0].fileTimestampMs - ep1Date.getTime()) <= 1000);
+    assert.ok(Math.abs(show.episodes[1].fileTimestampMs - ep2Date.getTime()) <= 1000);
+
+    const unindexedShow = lib.items.find((x) => x.title === 'Unindexed Show');
+    assert.ok(unindexedShow);
+    assert.ok(Math.abs(unindexedShow.fileTimestampMs - unindexedEpDate.getTime()) <= 1000);
+    assert.equal(unindexedShow.fileDate.slice(0, 10), '2023-09-05');
+
+    const standalone = lib.items.find((x) => x.title === 'Standalone Movie');
+    assert.ok(standalone);
+    assert.equal(standalone.fileTimestampMs, 0);
+    assert.equal(standalone.fileDate, '');
+  } finally {
+    await fs.rm(nasRoot, { recursive: true, force: true });
+  }
+});

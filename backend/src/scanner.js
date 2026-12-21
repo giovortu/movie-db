@@ -401,11 +401,10 @@ export async function scanNasDirectory(nasRoot, onProgress = () => {}, options =
         }
 
         const nfoFilePath = group.archosPath || group.stdPath;
-        const statTarget = videoFile?.fullPath || nfoFilePath;
         let fileTimestampMs = 0;
-        if (statTarget) {
+        if (kind !== 'tvshow' && videoFile?.fullPath) {
           try {
-            const st = await fs.stat(statTarget);
+            const st = await fs.stat(videoFile.fullPath);
             fileTimestampMs = Math.round(st.mtimeMs || st.birthtimeMs || 0);
           } catch {
             // ignore stat error
@@ -503,13 +502,34 @@ export async function scanNasDirectory(nasRoot, onProgress = () => {}, options =
       }
 
       const dirMap = dirFileMaps.get(group.dirPath);
+      const allowGeneric = canUseGenericArtwork(group.dirPath);
       const { posterPath, fanartPath, logoPath } = findLocalArtwork(group.stem, dirMap, null, {
-        allowGenericFallback: canUseGenericArtwork(group.dirPath),
+        allowGenericFallback: allowGeneric,
         title: merged.title,
       });
       const fallback = parseCleanFilename(group.stem);
       const title = merged.title || fallback.title;
       const year = merged.year || fallback.year;
+
+      let movieTimestampMs = fileTimestampMs;
+      let movieFileDate = fileDate;
+      if (movieTimestampMs === 0 && allowGeneric) {
+        const dirVideos = dirVideoFiles.get(group.dirPath) || [];
+        let maxTs = 0;
+        for (const vf of dirVideos) {
+          try {
+            const st = await fs.stat(vf.fullPath);
+            const ts = Math.round(st.mtimeMs || st.birthtimeMs || 0);
+            if (ts > maxTs) maxTs = ts;
+          } catch {
+            // ignore stat error
+          }
+        }
+        if (maxTs > 0) {
+          movieTimestampMs = maxTs;
+          movieFileDate = new Date(maxTs).toISOString();
+        }
+      }
 
       movies.push({
         id: makeId(`movie::${nfoFilePath}`),
@@ -547,8 +567,8 @@ export async function scanNasDirectory(nasRoot, onProgress = () => {}, options =
         videoFileName: videoFile?.name || '',
         videoFormat: videoFile?.ext || '',
         dateAdded: merged.dateAdded || '',
-        fileTimestampMs,
-        fileDate,
+        fileTimestampMs: movieTimestampMs,
+        fileDate: movieFileDate,
       });
     } else if (kind === 'tvshow') {
       const showRoot = resolveSeriesRootFolder(nasRoot, group.dirPath, knownShowRoots);
@@ -608,8 +628,8 @@ export async function scanNasDirectory(nasRoot, onProgress = () => {}, options =
           nfoPath: nfoFilePath,
           hasArchosNfo,
           dateAdded: merged.dateAdded || '',
-          fileTimestampMs,
-          fileDate,
+          fileTimestampMs: 0,
+          fileDate: '',
           episodes: [],
         });
       } else {
@@ -656,11 +676,6 @@ export async function scanNasDirectory(nasRoot, onProgress = () => {}, options =
         existing.tags = mergeUniqueStrings(existing.tags, merged.tags);
         existing.trailers = mergeUniqueStrings(existing.trailers, merged.trailers);
         existing.actors = mergeActors(existing.actors, merged.actors);
-
-        if (fileTimestampMs > (existing.fileTimestampMs || 0)) {
-          existing.fileTimestampMs = fileTimestampMs;
-          existing.fileDate = fileDate;
-        }
       }
     } else if (kind === 'episodedetails') {
       const showRoot = resolveSeriesRootFolder(nasRoot, group.dirPath, knownShowRoots);
@@ -813,6 +828,36 @@ export async function scanNasDirectory(nasRoot, onProgress = () => {}, options =
     const seasonsSet = new Set(show.episodes.map((e) => e.season).filter((s) => s > 0));
     show.seasonCount = seasonsSet.size || (show.episodes.length > 0 ? 1 : 0);
     show.episodeCount = show.episodes.length;
+
+    if ((show.fileTimestampMs || 0) === 0 && show.folderPath) {
+      const showFolderLower = path.resolve(show.folderPath).toLowerCase();
+      if (showFolderLower !== resolvedRootLower) {
+        let maxTs = 0;
+        for (const [d, vids] of dirVideoFiles.entries()) {
+          if (!vids || vids.length === 0) continue;
+          const dLower = path.resolve(d).toLowerCase();
+          const belongsToShow =
+            dLower === showFolderLower ||
+            (dLower.startsWith(showFolderLower + path.sep) &&
+              path.resolve(stripSeasonFolders(nasRoot, d)).toLowerCase() === showFolderLower);
+          if (!belongsToShow) continue;
+          for (const vf of vids) {
+            try {
+              const st = await fs.stat(vf.fullPath);
+              const ts = Math.round(st.mtimeMs || st.birthtimeMs || 0);
+              if (ts > maxTs) maxTs = ts;
+            } catch {
+              // ignore stat error
+            }
+          }
+        }
+        if (maxTs > 0) {
+          show.fileTimestampMs = maxTs;
+          show.fileDate = new Date(maxTs).toISOString();
+        }
+      }
+    }
+
     tvShows.push(show);
   }
 
@@ -823,6 +868,7 @@ export async function scanNasDirectory(nasRoot, onProgress = () => {}, options =
   let finalLibrary = {
     scannedAt: new Date().toISOString(),
     nasRoot,
+    timestampSource: 'video',
     durationMs: Date.now() - startTime,
     stats: {
       totalItems: allItems.length,
