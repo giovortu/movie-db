@@ -398,6 +398,7 @@ export default function MediaDetailModal({
     season = null,
     episode = null,
     nextWatched = true,
+    resetProgress = false,
     toggleKey = 'movie',
   }) => {
     if (togglingWatchedKey) return;
@@ -417,6 +418,7 @@ export default function MediaDetailModal({
           posterPath: detail.posterPath || '',
           remotePoster: detail.remotePoster || '',
           watched: nextWatched,
+          resetProgress,
         }),
       });
       if (res.ok) {
@@ -1228,35 +1230,67 @@ export default function MediaDetailModal({
                 );
               })()}
 
-              {!isTv && (
-                <button
-                  type="button"
-                  disabled={togglingWatchedKey === 'movie'}
-                  onClick={() =>
-                    handleToggleWatched({
-                      videoPath: videoFiles[0]?.fullPath || detail.videoPath || '',
-                      itemId: detail.id,
-                      type: 'movie',
-                      title: detail.title,
-                      nextWatched: !detail.watched,
-                      toggleKey: 'movie',
-                    })
-                  }
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer disabled:opacity-50 ${
-                    detail.watched
-                      ? 'bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border-emerald-500/40'
-                      : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
-                  }`}
-                  title={detail.watched ? 'Resetta stato visto (segna come non visto)' : 'Segna film come già visto'}
-                >
-                  <Flag
-                    className={`w-3.5 h-3.5 ${
-                      detail.watched ? 'fill-emerald-400 text-emerald-400' : 'text-slate-400'
-                    }`}
-                  />
-                  {detail.watched ? 'Resetta visto' : 'Segna come visto'}
-                </button>
-              )}
+              {!isTv && (() => {
+                const moviePath = videoFiles[0]?.fullPath || detail.videoPath || '';
+                const hasMovieProgress = (detail.progress?.positionMs || 0) > 0;
+                return (
+                  <>
+                    <button
+                      type="button"
+                      disabled={togglingWatchedKey === 'movie'}
+                      onClick={() =>
+                        handleToggleWatched({
+                          videoPath: moviePath,
+                          itemId: detail.id,
+                          type: 'movie',
+                          title: detail.title,
+                          nextWatched: !detail.watched,
+                          resetProgress: detail.watched,
+                          toggleKey: 'movie',
+                        })
+                      }
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer disabled:opacity-50 ${
+                        detail.watched
+                          ? 'bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border-emerald-500/40'
+                          : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
+                      }`}
+                      title={
+                        detail.watched
+                          ? 'Segna film come non visto'
+                          : 'Segna film come già visto'
+                      }
+                    >
+                      <Flag
+                        className={`w-3.5 h-3.5 ${
+                          detail.watched ? 'fill-emerald-400 text-emerald-400' : 'text-slate-400'
+                        }`}
+                      />
+                      {detail.watched ? 'Segna come non visto' : 'Segna come visto'}
+                    </button>
+                    {!detail.watched && hasMovieProgress && (
+                      <button
+                        type="button"
+                        disabled={togglingWatchedKey === 'movie-unwatch'}
+                        onClick={() =>
+                          handleToggleWatched({
+                            videoPath: moviePath,
+                            itemId: detail.id,
+                            type: 'movie',
+                            title: detail.title,
+                            nextWatched: false,
+                            resetProgress: true,
+                            toggleKey: 'movie-unwatch',
+                          })
+                        }
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700 transition-colors cursor-pointer disabled:opacity-50"
+                        title="Azzera avanzamento e segna come non visto"
+                      >
+                        Segna come non visto
+                      </button>
+                    )}
+                  </>
+                );
+              })()}
               {isTv && (episodes.some((e) => e.videoPath) || videoFiles.length > 0) && (
                 <a
                   href={buildExternalSeriesUrl(detail.id, { title: detail.title })}
@@ -1859,40 +1893,75 @@ export default function MediaDetailModal({
                             </span>
                           )}
                           {ep.videoPath && (
-                            <button
-                              type="button"
-                              disabled={togglingWatchedKey === `ep-${ep.id}`}
-                              onClick={() =>
-                                handleToggleWatched({
-                                  videoPath: ep.videoPath,
-                                  itemId: detail.id,
-                                  type: 'episode',
-                                  title: detail.title,
-                                  subtitle: `S${String(ep.season).padStart(2, '0')}E${String(
-                                    ep.episode
-                                  ).padStart(2, '0')} - ${ep.title}`,
-                                  season: ep.season,
-                                  episode: ep.episode,
-                                  nextWatched: !ep.watched,
-                                  toggleKey: `ep-${ep.id}`,
-                                })
-                              }
-                              className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border transition-colors cursor-pointer disabled:opacity-50 ${
-                                ep.watched
-                                  ? 'bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border-emerald-500/40'
-                                  : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'
-                              }`}
-                              title={ep.watched ? 'Segna episodio come non visto' : 'Segna episodio come già visto'}
-                            >
-                              <Flag
-                                className={`w-3.5 h-3.5 ${
-                                  ep.watched ? 'fill-emerald-400 text-emerald-400' : 'text-slate-400'
+                            <>
+                              <button
+                                type="button"
+                                disabled={togglingWatchedKey === `ep-${ep.id}`}
+                                onClick={() =>
+                                  handleToggleWatched({
+                                    videoPath: ep.videoPath,
+                                    itemId: detail.id,
+                                    type: 'episode',
+                                    title: detail.title,
+                                    subtitle: `S${String(ep.season).padStart(2, '0')}E${String(
+                                      ep.episode
+                                    ).padStart(2, '0')} - ${ep.title}`,
+                                    season: ep.season,
+                                    episode: ep.episode,
+                                    nextWatched: !ep.watched,
+                                    resetProgress: ep.watched,
+                                    toggleKey: `ep-${ep.id}`,
+                                  })
+                                }
+                                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border transition-colors cursor-pointer disabled:opacity-50 ${
+                                  ep.watched
+                                    ? 'bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border-emerald-500/40'
+                                    : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'
                                 }`}
-                              />
-                              <span className="hidden sm:inline text-[11px] font-semibold">
-                                {ep.watched ? 'Resetta visto' : 'Segna visto'}
-                              </span>
-                            </button>
+                                title={
+                                  ep.watched
+                                    ? 'Segna episodio come non visto'
+                                    : 'Segna episodio come già visto'
+                                }
+                              >
+                                <Flag
+                                  className={`w-3.5 h-3.5 ${
+                                    ep.watched ? 'fill-emerald-400 text-emerald-400' : 'text-slate-400'
+                                  }`}
+                                />
+                                <span className="hidden sm:inline text-[11px] font-semibold">
+                                  {ep.watched ? 'Segna come non visto' : 'Segna come visto'}
+                                </span>
+                              </button>
+                              {!ep.watched && (ep.progress?.positionMs || 0) > 0 && (
+                                <button
+                                  type="button"
+                                  disabled={togglingWatchedKey === `ep-unwatch-${ep.id}`}
+                                  onClick={() =>
+                                    handleToggleWatched({
+                                      videoPath: ep.videoPath,
+                                      itemId: detail.id,
+                                      type: 'episode',
+                                      title: detail.title,
+                                      subtitle: `S${String(ep.season).padStart(2, '0')}E${String(
+                                        ep.episode
+                                      ).padStart(2, '0')} - ${ep.title}`,
+                                      season: ep.season,
+                                      episode: ep.episode,
+                                      nextWatched: false,
+                                      resetProgress: true,
+                                      toggleKey: `ep-unwatch-${ep.id}`,
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700 transition-colors cursor-pointer disabled:opacity-50"
+                                  title="Azzera avanzamento e segna episodio come non visto"
+                                >
+                                  <span className="text-[11px] font-semibold">
+                                    Segna come non visto
+                                  </span>
+                                </button>
+                              )}
+                            </>
                           )}
                           <button
                             type="button"
