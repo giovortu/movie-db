@@ -230,16 +230,16 @@ fun DetailScreen(
                 )
             }
 
-            fun buildEpisodeRequest(ep: Episode): PlaybackRequest? {
+            fun buildEpisodeRequest(ep: Episode, fromStart: Boolean = false): PlaybackRequest? {
                 if (ep.videoPath.isBlank()) return null
-                val prog = progressForPath(ep.videoPath)
-                val queue = seasonEpisodes
-                    .filter { it.videoPath.isNotBlank() }
+                val prog = if (fromStart) null else progressForPath(ep.videoPath)
+                val queue = d.episodes
+                    .filter { it.season == ep.season && it.videoPath.isNotBlank() }
                     .map { e ->
                         PlayableItem(
                             videoPath = e.videoPath,
                             title = d.title,
-                            subtitle = "S${e.season.toString().padStart(2, '0')}E${e.episode.toString().padStart(2, '0')} — ${e.title}",
+                            subtitle = "S${e.season.toString().padStart(2, '0')}E${e.episode.toString().padStart(2, '0')} - ${e.title}",
                             season = e.season,
                             episode = e.episode,
                         )
@@ -257,6 +257,24 @@ fun DetailScreen(
                     startIndex = startIdx,
                     startPositionMs = prog?.positionMs ?: 0L,
                 )
+            }
+
+            fun playFromStart(req: PlaybackRequest, videoPath: String) {
+                scope.launch {
+                    runCatching {
+                        apiClient.deleteProgress(
+                            baseUrl = baseUrl,
+                            videoPath = videoPath,
+                            itemId = d.id,
+                            clearWatched = true,
+                        )
+                        detail = apiClient.getMediaDetail(baseUrl, itemId)
+                        val prog = apiClient.getProgressCached(baseUrl, forceRefresh = true)
+                        progressMap = prog.associateBy { it.videoPath.replace("\\", "/").lowercase() }
+                        onWatchedChanged()
+                    }
+                    onPlayConfigured(req.copy(startPositionMs = 0L))
+                }
             }
 
             Box(modifier = Modifier.fillMaxSize().background(BgPrimary)) {
@@ -308,9 +326,17 @@ fun DetailScreen(
                                 if (!isTv) {
                                     val req = buildMovieRequest()
                                     if (req != null) {
-                                        val prog = progressForPath(req.queue.first().videoPath)
+                                        val movieVideoPath = req.queue.first().videoPath
+                                        val prog = progressForPath(movieVideoPath)
+                                        val hasResume = prog != null && prog.positionMs > 0L
                                         Button(
-                                            onClick = { onPlayConfigured(req) },
+                                            onClick = {
+                                                if (!hasResume && d.watched) {
+                                                    playFromStart(req, movieVideoPath)
+                                                } else {
+                                                    onPlayConfigured(req)
+                                                }
+                                            },
                                             colors = ButtonDefaults.buttonColors(
                                                 containerColor = AccentEmerald,
                                                 contentColor = BgPrimary
@@ -319,13 +345,25 @@ fun DetailScreen(
                                             Icon(Icons.Default.PlayArrow, null)
                                             Spacer(Modifier.width(6.dp))
                                             Text(
-                                                text = if (prog != null && prog.positionMs > 0L) {
-                                                    "Riprendi (${formatTimeMs(prog.positionMs)}) • ${playerMode.label.substringBefore(" ")}"
-                                                } else {
-                                                    "Riproduci (${playerMode.label.substringBefore(" ")})"
+                                                text = when {
+                                                    hasResume -> "Riprendi (${formatTimeMs(prog!!.positionMs)}) • ${playerMode.label.substringBefore(" ")}"
+                                                    d.watched -> "Guarda dall'inizio"
+                                                    else -> "Riproduci (${playerMode.label.substringBefore(" ")})"
                                                 },
                                                 fontWeight = FontWeight.Bold
                                             )
+                                        }
+
+                                        if (hasResume) {
+                                            Button(
+                                                onClick = { playFromStart(req, movieVideoPath) },
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = SurfaceElevated,
+                                                    contentColor = TextPrimary
+                                                )
+                                            ) {
+                                                Text("Guarda dall'inizio", fontWeight = FontWeight.SemiBold)
+                                            }
                                         }
 
                                         if (playerMode != PlayerMode.EXOPLAYER) {
@@ -379,17 +417,33 @@ fun DetailScreen(
                                         )
                                         Spacer(Modifier.width(6.dp))
                                         Text(
-                                            text = if (d.watched) "Visto" else "Segna visto",
+                                            text = if (d.watched) "Resetta visto" else "Segna visto",
                                             fontWeight = FontWeight.Bold,
                                         )
                                     }
                                 } else {
-                                    val firstEp = d.episodes.firstOrNull { it.videoPath.isNotBlank() }
-                                    if (firstEp != null) {
-                                        val req = buildEpisodeRequest(firstEp)
+                                    val playableEpisodes = d.episodes.filter { it.videoPath.isNotBlank() }
+                                    val inProgressEp = playableEpisodes
+                                        .mapNotNull { ep -> progressForPath(ep.videoPath)?.takeIf { it.positionMs > 0L }?.let { ep to it } }
+                                        .maxByOrNull { it.second.updatedAt }
+                                        ?.first
+                                    val targetEp = inProgressEp
+                                        ?: playableEpisodes.firstOrNull { !it.watched }
+                                        ?: playableEpisodes.firstOrNull()
+                                    if (targetEp != null) {
+                                        val req = buildEpisodeRequest(targetEp)
                                         if (req != null) {
+                                            val epProg = progressForPath(targetEp.videoPath)
+                                            val epHasResume = epProg != null && epProg.positionMs > 0L
+                                            val epCode = "S${targetEp.season.toString().padStart(2, '0')}E${targetEp.episode.toString().padStart(2, '0')}"
                                             Button(
-                                                onClick = { onPlayConfigured(req) },
+                                                onClick = {
+                                                    if (!epHasResume && targetEp.watched) {
+                                                        playFromStart(req, targetEp.videoPath)
+                                                    } else {
+                                                        onPlayConfigured(req)
+                                                    }
+                                                },
                                                 colors = ButtonDefaults.buttonColors(
                                                     containerColor = AccentEmerald,
                                                     contentColor = BgPrimary
@@ -398,9 +452,24 @@ fun DetailScreen(
                                                 Icon(Icons.Default.PlayArrow, null)
                                                 Spacer(Modifier.width(6.dp))
                                                 Text(
-                                                    "Riproduci S${firstEp.season.toString().padStart(2, '0')}E${firstEp.episode.toString().padStart(2, '0')}",
+                                                    text = when {
+                                                        epHasResume -> "Riprendi $epCode (${formatTimeMs(epProg!!.positionMs)})"
+                                                        targetEp.watched -> "Guarda $epCode dall'inizio"
+                                                        else -> "Riproduci $epCode"
+                                                    },
                                                     fontWeight = FontWeight.Bold
                                                 )
+                                            }
+                                            if (epHasResume) {
+                                                Button(
+                                                    onClick = { playFromStart(req, targetEp.videoPath) },
+                                                    colors = ButtonDefaults.buttonColors(
+                                                        containerColor = SurfaceElevated,
+                                                        contentColor = TextPrimary
+                                                    )
+                                                ) {
+                                                    Text("Dall'inizio", fontWeight = FontWeight.SemiBold)
+                                                }
                                             }
                                         }
                                     }
@@ -705,11 +774,18 @@ fun DetailScreen(
                         items(seasonEpisodes, key = { it.id }) { ep ->
                             var focused by remember { mutableStateOf(false) }
                             val prog = progressForPath(ep.videoPath)
+                            val epHasResume = prog != null && prog.positionMs > 0L
                             val epCode = "S${ep.season.toString().padStart(2, '0')}E${ep.episode.toString().padStart(2, '0')}"
 
                             Surface(
                                 onClick = {
-                                    buildEpisodeRequest(ep)?.let { req -> onPlayConfigured(req) }
+                                    buildEpisodeRequest(ep)?.let { req ->
+                                        if (!epHasResume && ep.watched) {
+                                            playFromStart(req, ep.videoPath)
+                                        } else {
+                                            onPlayConfigured(req)
+                                        }
+                                    }
                                 },
                                 shape = RoundedCornerShape(12.dp),
                                 color = if (focused) SurfaceElevated else SurfaceCard.copy(alpha = 0.9f),
@@ -798,13 +874,33 @@ fun DetailScreen(
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                if (prog != null && prog.positionMs > 0L) {
+                                                if (epHasResume) {
                                                     Text(
-                                                        text = formatTimeMs(prog.positionMs),
+                                                        text = "Riprendi ${formatTimeMs(prog!!.positionMs)}",
                                                         color = AccentAmber,
-                                                        fontSize = 12.sp,
+                                                        fontSize = 11.sp,
                                                         fontWeight = FontWeight.Bold
                                                     )
+                                                }
+                                                if (epHasResume || ep.watched) {
+                                                    Surface(
+                                                        onClick = {
+                                                            buildEpisodeRequest(ep, fromStart = true)?.let { req ->
+                                                                playFromStart(req, ep.videoPath)
+                                                            }
+                                                        },
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        color = BgPrimary.copy(alpha = 0.7f),
+                                                        border = BorderStroke(1.dp, BorderSubtle),
+                                                    ) {
+                                                        Text(
+                                                            text = "Dall'inizio",
+                                                            color = TextPrimary,
+                                                            fontSize = 11.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                                        )
+                                                    }
                                                 }
                                                 Surface(
                                                     onClick = {
@@ -832,14 +928,14 @@ fun DetailScreen(
                                                 ) {
                                                     Icon(
                                                         imageVector = Icons.Default.Flag,
-                                                        contentDescription = if (ep.watched) "Segna non visto" else "Segna visto",
+                                                        contentDescription = if (ep.watched) "Resetta visto" else "Segna visto",
                                                         tint = if (ep.watched) AccentEmerald else TextMuted,
                                                         modifier = Modifier.padding(6.dp).size(16.dp)
                                                     )
                                                 }
                                                 Icon(
                                                     imageVector = Icons.Default.PlayArrow,
-                                                    contentDescription = "Riproduci",
+                                                    contentDescription = if (epHasResume) "Riprendi" else "Riproduci",
                                                     tint = if (focused) AccentAmber else AccentEmerald
                                                 )
                                             }

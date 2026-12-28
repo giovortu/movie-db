@@ -173,19 +173,32 @@ class ApiClient(
         return res
     }
 
-    suspend fun deleteProgress(baseUrl: String, videoPath: String): WatchProgressResponse =
+    suspend fun deleteProgress(
+        baseUrl: String,
+        videoPath: String,
+        itemId: String = "",
+        clearWatched: Boolean = false,
+    ): WatchProgressResponse =
         withContext(Dispatchers.IO) {
             val clean = cleanBase(baseUrl)
-            val url = "$clean/api/progress".toHttpUrl().newBuilder()
+            val urlBuilder = "$clean/api/progress".toHttpUrl().newBuilder()
                 .addQueryParameter("videoPath", videoPath)
-                .build()
-            val req = Request.Builder().url(url).delete().build()
+            if (itemId.isNotBlank()) {
+                urlBuilder.addQueryParameter("itemId", itemId)
+            }
+            if (clearWatched) {
+                urlBuilder.addQueryParameter("clearWatched", "true")
+            }
+            val req = Request.Builder().url(urlBuilder.build()).delete().build()
             okHttpClient.newCall(req).execute().use { resp ->
                 val text = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}: $text")
                 val res = json.decodeFromString<WatchProgressResponse>(text)
                 cachedProgressBaseUrl = clean
                 cachedProgress = res.items
+                if (clearWatched) {
+                    invalidateCatalog()
+                }
                 res
             }
         }
