@@ -64,6 +64,17 @@ function formatBytes(bytes) {
   return `${val.toFixed(idx >= 3 ? 2 : 1)} ${units[idx]}`;
 }
 
+function formatDurationMs(ms) {
+  const totalSec = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  if (h > 0) {
+    return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  }
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
 export default function MediaDetailModal({
   itemSummary,
   onClose,
@@ -415,6 +426,23 @@ export default function MediaDetailModal({
     } finally {
       setTogglingWatchedKey(null);
     }
+  };
+
+  const handlePlayFromStart = async (streamPayload) => {
+    try {
+      const params = new URLSearchParams({ clearWatched: 'true' });
+      if (streamPayload.videoPath) params.set('videoPath', streamPayload.videoPath);
+      if (streamPayload.itemId) params.set('itemId', streamPayload.itemId);
+      await fetch(`/api/progress?${params.toString()}`, { method: 'DELETE' });
+      await refreshDetailFromServer();
+      if (onChanged) await onChanged();
+    } catch {
+      // ignore network error and still launch from start
+    }
+    setActiveStream({
+      ...streamPayload,
+      startPositionMs: 0,
+    });
   };
 
   const startRenameVideo = (videoPath) => {
@@ -1138,43 +1166,67 @@ export default function MediaDetailModal({
 
             {/* Primary Stream + External Links (Play, VLC, IMDb, TMDb, Trailer) */}
             <div className="flex flex-wrap items-center gap-2 mt-4">
-              {!isTv && (videoFiles[0]?.fullPath || detail.videoPath) && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setActiveStream({
-                        videoPath: videoFiles[0]?.fullPath || detail.videoPath,
-                        itemId: detail.id,
-                        type: 'movie',
-                        title: detail.title,
-                        posterPath: detail.posterPath || '',
-                        remotePoster: detail.remotePoster || '',
-                        startPositionMs: detail.progress?.positionMs || 0,
-                        format:
-                          videoFiles[0]?.format ||
-                          detail.videoFormat ||
-                          formatExtUpper(videoFiles[0]?.fullPath || detail.videoPath),
-                      })
-                    }
-                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold transition-colors shadow cursor-pointer"
-                  >
-                    <Play className="w-3.5 h-3.5 fill-slate-950" />
-                    {detail.progress?.positionMs > 0 ? 'Riprendi Film' : 'Riproduci Film'}
-                  </button>
-                  <a
-                    href={buildExternalVideoUrl(
-                      videoFiles[0]?.fullPath || detail.videoPath,
-                      detail.title
+              {!isTv && (videoFiles[0]?.fullPath || detail.videoPath) && (() => {
+                const moviePath = videoFiles[0]?.fullPath || detail.videoPath;
+                const movieFormat =
+                  videoFiles[0]?.format ||
+                  detail.videoFormat ||
+                  formatExtUpper(moviePath);
+                const baseStream = {
+                  videoPath: moviePath,
+                  itemId: detail.id,
+                  type: 'movie',
+                  title: detail.title,
+                  posterPath: detail.posterPath || '',
+                  remotePoster: detail.remotePoster || '',
+                  format: movieFormat,
+                };
+                const resumeMs = detail.progress?.positionMs || 0;
+                const hasResume = resumeMs > 0;
+                return (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!hasResume && detail.watched) {
+                          handlePlayFromStart(baseStream);
+                        } else {
+                          setActiveStream({
+                            ...baseStream,
+                            startPositionMs: resumeMs,
+                          });
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold transition-colors shadow cursor-pointer"
+                    >
+                      <Play className="w-3.5 h-3.5 fill-slate-950" />
+                      {hasResume
+                        ? `Riprendi (${formatDurationMs(resumeMs)})`
+                        : detail.watched
+                          ? "Guarda dall'inizio"
+                          : 'Riproduci Film'}
+                    </button>
+                    {hasResume && (
+                      <button
+                        type="button"
+                        onClick={() => handlePlayFromStart(baseStream)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold transition-colors cursor-pointer"
+                        title="Azzera il punto di ripresa e riproduci dall'inizio"
+                      >
+                        Guarda dall&apos;inizio
+                      </button>
                     )}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/30 text-xs font-semibold transition-colors"
-                    title="Apri in player esterno (VLC / Nova / MX)"
-                  >
-                    <ExternalLink className="w-3.5 h-3.5" />
-                    {IS_ANDROID ? 'Apri in Player' : 'VLC (.m3u)'}
-                  </a>
-                </>
-              )}
+                    <a
+                      href={buildExternalVideoUrl(moviePath, detail.title)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/30 text-xs font-semibold transition-colors"
+                      title="Apri in player esterno (VLC / Nova / MX)"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      {IS_ANDROID ? 'Apri in Player' : 'VLC (.m3u)'}
+                    </a>
+                  </>
+                );
+              })()}
 
               {!isTv && (
                 <button
@@ -1195,14 +1247,14 @@ export default function MediaDetailModal({
                       ? 'bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border-emerald-500/40'
                       : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
                   }`}
-                  title={detail.watched ? 'Segna film come non visto' : 'Segna film come già visto'}
+                  title={detail.watched ? 'Resetta stato visto (segna come non visto)' : 'Segna film come già visto'}
                 >
                   <Flag
                     className={`w-3.5 h-3.5 ${
                       detail.watched ? 'fill-emerald-400 text-emerald-400' : 'text-slate-400'
                     }`}
                   />
-                  {detail.watched ? 'Visto' : 'Segna come visto'}
+                  {detail.watched ? 'Resetta visto' : 'Segna come visto'}
                 </button>
               )}
               {isTv && (episodes.some((e) => e.videoPath) || videoFiles.length > 0) && (
@@ -1385,15 +1437,20 @@ export default function MediaDetailModal({
                               onClick={() =>
                                 setActiveStream({
                                   videoPath: vf.fullPath,
+                                  itemId: detail.id,
+                                  type: 'movie',
                                   title: detail.title,
                                   subtitle: videoFiles.length > 1 ? `File #${idx + 1}` : '',
+                                  posterPath: detail.posterPath || '',
+                                  remotePoster: detail.remotePoster || '',
+                                  startPositionMs: detail.progress?.positionMs || 0,
                                   format: vf.format || formatExtUpper(vf.fullPath),
                                 })
                               }
                               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold transition-colors cursor-pointer"
                             >
                               <Play className="w-3.5 h-3.5 fill-slate-950" />
-                              Riproduci
+                              {detail.progress?.positionMs > 0 ? 'Riprendi' : 'Riproduci'}
                             </button>
                             <a
                               href={buildExternalVideoUrl(vf.fullPath, detail.title)}
@@ -1490,14 +1547,19 @@ export default function MediaDetailModal({
                           onClick={() =>
                             setActiveStream({
                               videoPath: detail.videoPath,
+                              itemId: detail.id,
+                              type: 'movie',
                               title: detail.title,
+                              posterPath: detail.posterPath || '',
+                              remotePoster: detail.remotePoster || '',
+                              startPositionMs: detail.progress?.positionMs || 0,
                               format: detail.videoFormat || formatExtUpper(detail.videoPath),
                             })
                           }
                           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold transition-colors cursor-pointer"
                         >
                           <Play className="w-3.5 h-3.5 fill-slate-950" />
-                          Riproduci
+                          {detail.progress?.positionMs > 0 ? 'Riprendi' : 'Riproduci'}
                         </button>
                         <a
                           href={buildExternalVideoUrl(detail.videoPath, detail.title)}
@@ -1828,7 +1890,7 @@ export default function MediaDetailModal({
                                 }`}
                               />
                               <span className="hidden sm:inline text-[11px] font-semibold">
-                                {ep.watched ? 'Visto' : 'Segna visto'}
+                                {ep.watched ? 'Resetta visto' : 'Segna visto'}
                               </span>
                             </button>
                           )}
@@ -1904,74 +1966,115 @@ export default function MediaDetailModal({
                               {ep.videoPath || ep.videoFileName || ep.nfoPath}
                             </span>
                           </div>
-                          {ep.videoPath && (
-                            <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0 self-end sm:self-auto">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setActiveStream({
-                                    videoPath: ep.videoPath,
-                                    itemId: detail.id,
-                                    type: 'episode',
-                                    title: detail.title,
-                                    subtitle: `S${String(ep.season).padStart(2, '0')}E${String(
-                                      ep.episode
-                                    ).padStart(2, '0')} - ${ep.title}`,
-                                    season: ep.season,
-                                    episode: ep.episode,
-                                    posterPath: detail.posterPath || '',
-                                    remotePoster: detail.remotePoster || '',
-                                    startPositionMs: ep.progress?.positionMs || 0,
-                                    format: formatExtUpper(ep.videoPath),
-                                  })
-                                }
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold cursor-pointer"
-                              >
-                                <Play className="w-3 h-3 fill-slate-950" />
-                                <span>Riproduci</span>
-                              </button>
-                              <a
-                                href={buildExternalVideoUrl(
-                                  ep.videoPath,
-                                  `${detail.title} S${String(ep.season).padStart(
-                                    2,
-                                    '0'
-                                  )}E${String(ep.episode).padStart(2, '0')} - ${ep.title}`
+                          {ep.videoPath && (() => {
+                            const epSubtitle = `S${String(ep.season).padStart(2, '0')}E${String(
+                              ep.episode
+                            ).padStart(2, '0')} - ${ep.title}`;
+                            const epBaseStream = {
+                              videoPath: ep.videoPath,
+                              itemId: detail.id,
+                              type: 'episode',
+                              title: detail.title,
+                              subtitle: epSubtitle,
+                              season: ep.season,
+                              episode: ep.episode,
+                              posterPath: detail.posterPath || '',
+                              remotePoster: detail.remotePoster || '',
+                              format: formatExtUpper(ep.videoPath),
+                            };
+                            const epResumeMs = ep.progress?.positionMs || 0;
+                            const epHasResume = epResumeMs > 0;
+                            return (
+                              <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0 self-end sm:self-auto">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (!epHasResume && ep.watched) {
+                                      handlePlayFromStart(epBaseStream);
+                                    } else {
+                                      setActiveStream({
+                                        ...epBaseStream,
+                                        startPositionMs: epResumeMs,
+                                      });
+                                    }
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold cursor-pointer"
+                                >
+                                  <Play className="w-3 h-3 fill-slate-950" />
+                                  <span>
+                                    {epHasResume
+                                      ? `Riprendi (${formatDurationMs(epResumeMs)})`
+                                      : ep.watched
+                                        ? "Guarda dall'inizio"
+                                        : 'Riproduci'}
+                                  </span>
+                                </button>
+                                {epHasResume && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handlePlayFromStart(epBaseStream)}
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-semibold cursor-pointer"
+                                    title="Azzera il punto di ripresa e riproduci dall'inizio"
+                                  >
+                                    <span>Dall&apos;inizio</span>
+                                  </button>
                                 )}
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700"
-                                title="Apri in player esterno"
-                              >
-                                <ExternalLink className="w-3 h-3" />
-                                <span>{IS_ANDROID ? 'Player' : 'VLC'}</span>
-                              </a>
-                              <button
-                                type="button"
-                                onClick={() => handleCopyPath(ep.videoPath, `ep-${ep.id}`)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
-                              >
-                                {copiedKey === `ep-${ep.id}` ? (
-                                  <>
-                                    <Check className="w-3 h-3 text-emerald-400" />
-                                    <span>Copiato</span>
-                                  </>
-                                ) : (
-                                  <>
-                                    <Copy className="w-3 h-3" />
-                                    <span>Copia percorso</span>
-                                  </>
-                                )}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => startRenameVideo(ep.videoPath)}
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-indigo-500/15 hover:bg-indigo-500/30 text-indigo-300 border border-indigo-500/30 cursor-pointer"
-                                title="Rinomina il file episodio e i file associati"
-                              >
-                                <Edit3 className="w-3 h-3" />
-                                <span>Rinomina</span>
-                              </button>
-                            </div>
-                          )}
+                                <a
+                                  href={buildExternalVideoUrl(
+                                    ep.videoPath,
+                                    `${detail.title} S${String(ep.season).padStart(
+                                      2,
+                                      '0'
+                                    )}E${String(ep.episode).padStart(2, '0')} - ${ep.title}`
+                                  )}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700"
+                                  title="Apri in player esterno"
+                                >
+                                  <ExternalLink className="w-3 h-3" />
+                                  <span>{IS_ANDROID ? 'Player' : 'VLC'}</span>
+                                </a>
+                                <button
+                                  type="button"
+                                  onClick={() => handleCopyPath(ep.videoPath, `ep-${ep.id}`)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                                >
+                                  {copiedKey === `ep-${ep.id}` ? (
+                                    <>
+                                      <Check className="w-3 h-3 text-emerald-400" />
+                                      <span>Copiato</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Copy className="w-3 h-3" />
+                                      <span>Copia percorso</span>
+                                    </>
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => startRenameVideo(ep.videoPath)}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded bg-indigo-500/15 hover:bg-indigo-500/30 text-indigo-300 border border-indigo-500/30 cursor-pointer"
+                                  title="Rinomina il file episodio e i file associati"
+                                >
+                                  <Edit3 className="w-3 h-3" />
+                                  <span>Rinomina</span>
+                                </button>
+                              </div>
+                            );
+                          })()}
+                        </div>
+                      )}
+                      {ep.progress?.positionMs > 0 && ep.progress?.durationMs > 0 && (
+                        <div className="mt-2 h-1 rounded-full bg-slate-800 overflow-hidden">
+                          <div
+                            className="h-full bg-amber-400"
+                            style={{
+                              width: `${Math.min(
+                                100,
+                                Math.round((ep.progress.positionMs / ep.progress.durationMs) * 100)
+                              )}%`,
+                            }}
+                          />
                         </div>
                       )}
                       {ep.videoPath && renamingVideoPath === ep.videoPath && (

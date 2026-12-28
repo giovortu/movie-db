@@ -228,6 +228,40 @@ export default function App() {
     }
   };
 
+  const handleRestartContinueWatching = async (entry) => {
+    const ext = (entry.videoPath || '').split('.').pop()?.toUpperCase() || '';
+    try {
+      const params = new URLSearchParams({
+        videoPath: entry.videoPath,
+        clearWatched: 'true',
+      });
+      if (entry.itemId) params.set('itemId', entry.itemId);
+      const res = await fetch(`/api/progress?${params.toString()}`, {
+        method: 'DELETE',
+      });
+      if (res.ok) {
+        const json = await res.json();
+        setContinueWatching(Array.isArray(json.items) ? json.items : []);
+        await fetchMedia();
+      }
+    } catch {
+      // ignore
+    }
+    setActiveResumeStream({
+      videoPath: entry.videoPath,
+      itemId: entry.itemId,
+      type: entry.type,
+      title: entry.title,
+      subtitle: entry.subtitle || '',
+      season: entry.season,
+      episode: entry.episode,
+      posterPath: entry.posterPath || '',
+      remotePoster: entry.remotePoster || '',
+      startPositionMs: 0,
+      format: ext,
+    });
+  };
+
   const handleMarkContinueWatched = async (entry) => {
     try {
       const res = await fetch('/api/watched', {
@@ -1096,15 +1130,25 @@ export default function App() {
                       </div>
 
                       <div className="flex items-center justify-between gap-1.5 pt-1 border-t border-slate-800/80">
-                        <button
-                          type="button"
-                          onClick={() => handleMarkContinueWatched(entry)}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-[10px] font-semibold cursor-pointer"
-                          title="Segna come già visto"
-                        >
-                          <Flag className="w-3 h-3 fill-emerald-400 text-emerald-400" />
-                          Visto
-                        </button>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => handleRestartContinueWatching(entry)}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[10px] font-semibold cursor-pointer"
+                            title="Azzera il progresso e guarda dall'inizio"
+                          >
+                            Dall&apos;inizio
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleMarkContinueWatched(entry)}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-[10px] font-semibold cursor-pointer"
+                            title="Segna come già visto"
+                          >
+                            <Flag className="w-3 h-3 fill-emerald-400 text-emerald-400" />
+                            Visto
+                          </button>
+                        </div>
                         <button
                           type="button"
                           onClick={() => handleRemoveContinueWatching(entry.videoPath)}
