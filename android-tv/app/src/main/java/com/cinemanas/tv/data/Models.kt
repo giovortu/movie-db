@@ -221,6 +221,7 @@ data class WatchedTogglePayload(
     val posterPath: String = "",
     val remotePoster: String = "",
     val watched: Boolean = true,
+    val resetProgress: Boolean = false,
 )
 
 @Serializable

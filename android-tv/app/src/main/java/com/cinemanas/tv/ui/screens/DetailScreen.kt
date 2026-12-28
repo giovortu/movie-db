@@ -401,8 +401,9 @@ fun DetailScreen(
                                     }
 
                                     val movieVideoPath = d.videoFiles.firstOrNull()?.fullPath ?: d.videoPath
+                                    val movieHasProgress = (progressForPath(movieVideoPath)?.positionMs ?: 0L) > 0L
                                     TvDetailActionButton(
-                                        label = if (d.watched) "Resetta visto" else "Segna visto",
+                                        label = if (d.watched) "Segna come non visto" else "Segna come visto",
                                         icon = Icons.Default.Flag,
                                         iconTint = if (d.watched) AccentEmerald else TextMuted,
                                         containerColor = if (d.watched) AccentEmerald.copy(alpha = 0.22f) else SurfaceElevated,
@@ -419,10 +420,34 @@ fun DetailScreen(
                                                     posterPath = d.posterPath,
                                                     remotePoster = d.remotePoster,
                                                     watched = !d.watched,
+                                                    resetProgress = d.watched,
                                                 )
                                             )
                                         },
                                     )
+                                    if (!d.watched && movieHasProgress) {
+                                        TvDetailActionButton(
+                                            label = "Segna come non visto",
+                                            containerColor = SurfaceElevated,
+                                            contentColor = TextPrimary,
+                                            borderColor = BorderSubtle,
+                                            enabled = !togglingWatched,
+                                            onClick = {
+                                                toggleWatchedState(
+                                                    WatchedTogglePayload(
+                                                        videoPath = movieVideoPath,
+                                                        itemId = d.id,
+                                                        type = "movie",
+                                                        title = d.title,
+                                                        posterPath = d.posterPath,
+                                                        remotePoster = d.remotePoster,
+                                                        watched = false,
+                                                        resetProgress = true,
+                                                    )
+                                                )
+                                            },
+                                        )
+                                    }
                                 } else {
                                     val playableEpisodes = d.episodes.filter { it.videoPath.isNotBlank() }
                                     val inProgressEp = playableEpisodes
@@ -902,6 +927,43 @@ fun DetailScreen(
                                                         )
                                                     }
                                                 }
+                                                if (!ep.watched && epHasResume) {
+                                                    var unwatchFocused by remember { mutableStateOf(false) }
+                                                    Surface(
+                                                        onClick = {
+                                                            toggleWatchedState(
+                                                                WatchedTogglePayload(
+                                                                    videoPath = ep.videoPath,
+                                                                    itemId = d.id,
+                                                                    type = "episode",
+                                                                    title = d.title,
+                                                                    subtitle = "$epCode - ${ep.title}",
+                                                                    season = ep.season,
+                                                                    episode = ep.episode,
+                                                                    posterPath = d.posterPath,
+                                                                    remotePoster = d.remotePoster,
+                                                                    watched = false,
+                                                                    resetProgress = true,
+                                                                )
+                                                            )
+                                                        },
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        color = if (unwatchFocused) AccentAmber else BgPrimary.copy(alpha = 0.7f),
+                                                        border = BorderStroke(
+                                                            width = if (unwatchFocused) 2.dp else 1.dp,
+                                                            color = if (unwatchFocused) Color.White else BorderSubtle,
+                                                        ),
+                                                        modifier = Modifier.onFocusChanged { unwatchFocused = it.isFocused }
+                                                    ) {
+                                                        Text(
+                                                            text = if (isCompact) "Non visto" else "Segna come non visto",
+                                                            color = if (unwatchFocused) BgPrimary else TextPrimary,
+                                                            fontSize = 11.sp,
+                                                            fontWeight = if (unwatchFocused) FontWeight.Bold else FontWeight.SemiBold,
+                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                                        )
+                                                    }
+                                                }
                                                 var flagFocused by remember { mutableStateOf(false) }
                                                 Surface(
                                                     onClick = {
@@ -917,6 +979,7 @@ fun DetailScreen(
                                                                 posterPath = d.posterPath,
                                                                 remotePoster = d.remotePoster,
                                                                 watched = !ep.watched,
+                                                                resetProgress = ep.watched,
                                                             )
                                                         )
                                                     },
@@ -936,16 +999,34 @@ fun DetailScreen(
                                                     ),
                                                     modifier = Modifier.onFocusChanged { flagFocused = it.isFocused }
                                                 ) {
-                                                    Icon(
-                                                        imageVector = Icons.Default.Flag,
-                                                        contentDescription = if (ep.watched) "Resetta visto" else "Segna visto",
-                                                        tint = when {
-                                                            flagFocused -> BgPrimary
-                                                            ep.watched -> AccentEmerald
-                                                            else -> TextMuted
-                                                        },
-                                                        modifier = Modifier.padding(6.dp).size(16.dp)
-                                                    )
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.Flag,
+                                                            contentDescription = if (ep.watched) "Segna come non visto" else "Segna come visto",
+                                                            tint = when {
+                                                                flagFocused -> BgPrimary
+                                                                ep.watched -> AccentEmerald
+                                                                else -> TextMuted
+                                                            },
+                                                            modifier = Modifier.size(14.dp)
+                                                        )
+                                                        if (!isCompact) {
+                                                            Text(
+                                                                text = if (ep.watched) "Segna come non visto" else "Segna come visto",
+                                                                color = when {
+                                                                    flagFocused -> BgPrimary
+                                                                    ep.watched -> AccentEmerald
+                                                                    else -> TextPrimary
+                                                                },
+                                                                fontSize = 11.sp,
+                                                                fontWeight = if (flagFocused) FontWeight.Bold else FontWeight.SemiBold,
+                                                            )
+                                                        }
+                                                    }
                                                 }
                                                 Icon(
                                                     imageVector = Icons.Default.PlayArrow,
