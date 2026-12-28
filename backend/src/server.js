@@ -52,6 +52,15 @@ import {
   normalizeProgressKey,
   makeItemWatchedKey,
 } from './progressStore.js';
+import {
+  loadFavorites,
+  saveFavorites,
+  setFavoriteEntry,
+  deleteFavoriteEntry,
+  listFavoriteEntries,
+  buildFavoriteLookup,
+  normalizeFavoriteKey,
+} from './favoritesStore.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -71,7 +80,9 @@ const NAS_ROOT = process.env.NAS_MOVIES_PATH || '\\\\storagepi\\NAS\\Movies';
 const NAS_DISPLAY_ROOT = process.env.NAS_DISPLAY_PATH || NAS_ROOT;
 const CACHE_FILE = path.join(__dirname, '..', 'data', 'library-cache.json');
 const PROGRESS_FILE = path.join(__dirname, '..', 'data', 'watch-progress.json');
+const FAVORITES_FILE = path.join(__dirname, '..', 'data', 'favorites.json');
 let watchProgress = {};
+let favoritesStore = {};
 
 /**
  * Converte automaticamente un percorso salvato in cache (es. \\storagepi\NAS\Movies\...)
@@ -479,6 +490,7 @@ app.get('/api/media', (req, res) => {
     studio = '',
     year = '',
     minRating = '',
+    favorites = '',
     sort = 'title_asc',
   } = req.query;
 
@@ -489,9 +501,12 @@ app.get('/api/media', (req, res) => {
   const studioLower = String(studio).trim().toLowerCase();
   const yearNum = year ? parseInt(String(year), 10) : null;
   const minRatingNum = minRating ? parseFloat(String(minRating)) : null;
+  const onlyFavorites = String(favorites).toLowerCase() === 'true';
+  const favoriteLookup = buildFavoriteLookup(favoritesStore);
 
   let filtered = library.items.filter((item) => {
     if (type !== 'all' && item.type !== type) return false;
+    if (onlyFavorites && !favoriteLookup.has(normalizeFavoriteKey(item.id))) return false;
 
     if (genreLower) {
       const hasGenre = (item.genres || []).some((g) => g.toLowerCase() === genreLower);
@@ -656,12 +671,16 @@ app.get('/api/media', (req, res) => {
       watched = eps.length > 0 && watchedEpisodesCount >= eps.length;
     }
 
+    const favEntry = favoriteLookup.get(normalizeFavoriteKey(item.id)) || null;
+
     return {
       ...rest,
       actors: (rest.actors || []).slice(0, 6),
       watched,
       watchedEpisodesCount,
       progress,
+      favorite: Boolean(favEntry),
+      favoriteAddedAt: favEntry?.addedAt || '',
     };
   });
 
@@ -900,11 +919,15 @@ app.get('/api/media/:id', async (req, res) => {
     ])
   );
 
+  const favEntry = buildFavoriteLookup(favoritesStore).get(normalizeFavoriteKey(item.id)) || null;
+
   res.json({
     ...enriched,
     watched,
     watchedEpisodesCount,
     progress,
+    favorite: Boolean(favEntry),
+    favoriteAddedAt: favEntry?.addedAt || '',
     videoFiles,
     videoFolders,
   });
@@ -3030,8 +3053,82 @@ app.post('/api/watched', async (req, res) => {
   }
 });
 
+// Preferiti sincronizzati tra web, Android TV e mobile
+function buildFavoriteResponseItems() {
+  const byId = new Map(library.items.map((x) => [normalizeFavoriteKey(x.id), x]));
+  return listFavoriteEntries(favoritesStore).map((entry) => {
+    const libItem = byId.get(normalizeFavoriteKey(entry.itemId));
+    if (libItem) {
+      const enriched = enrichImageUrls(libItem);
+      const { episodes, ...rest } = enriched;
+      return {
+        ...rest,
+        actors: (rest.actors || []).slice(0, 6),
+        favorite: true,
+        favoriteAddedAt: entry.addedAt || '',
+      };
+    }
+    return {
+      ...enrichImageUrls(entry),
+      id: entry.itemId,
+      favorite: true,
+      favoriteAddedAt: entry.addedAt || '',
+    };
+  });
+}
+
+app.get('/api/favorites', (_req, res) => {
+  res.json({ items: buildFavoriteResponseItems() });
+});
+
+app.post('/api/favorites', async (req, res) => {
+  try {
+    const body = req.body || {};
+    const itemId = body.itemId ? String(body.itemId).trim() : '';
+    if (!itemId) {
+      return res.status(400).json({ error: 'Parametro itemId obbligatorio' });
+    }
+    const libItem = library.items.find(
+      (x) => normalizeFavoriteKey(x.id) === normalizeFavoriteKey(itemId)
+    );
+    const result = setFavoriteEntry(favoritesStore, {
+      itemId: libItem ? libItem.id : itemId,
+      favorite: body.favorite !== undefined ? Boolean(body.favorite) : true,
+      type: body.type || libItem?.type || 'movie',
+      title: body.title || libItem?.title || '',
+      posterPath: body.posterPath !== undefined ? body.posterPath : libItem?.posterPath || '',
+      remotePoster:
+        body.remotePoster !== undefined ? body.remotePoster : libItem?.remotePoster || '',
+    });
+    await saveFavorites(FAVORITES_FILE, favoritesStore);
+    res.json({
+      favorite: result.favorite,
+      item: result.item ? enrichImageUrls(result.item) : null,
+      items: buildFavoriteResponseItems(),
+    });
+  } catch (err) {
+    res.status(400).json({ error: err.message || 'Errore aggiornamento preferiti' });
+  }
+});
+
+app.delete('/api/favorites/:id', async (req, res) => {
+  const itemId = req.params.id ? String(req.params.id).trim() : '';
+  if (!itemId) {
+    return res.status(400).json({ error: 'Parametro id obbligatorio' });
+  }
+  const removed = deleteFavoriteEntry(favoritesStore, itemId);
+  if (removed) {
+    await saveFavorites(FAVORITES_FILE, favoritesStore);
+  }
+  res.json({
+    removed,
+    items: buildFavoriteResponseItems(),
+  });
+});
+
 async function start() {
   watchProgress = await loadProgress(PROGRESS_FILE);
+  favoritesStore = await loadFavorites(FAVORITES_FILE);
   const hasCache = await loadCache();
   if (!hasCache) {
     console.log(`[Startup] Nessuna cache trovata. Avvio scansione iniziale di ${NAS_ROOT}...`);
