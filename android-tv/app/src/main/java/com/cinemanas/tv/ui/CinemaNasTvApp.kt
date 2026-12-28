@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -19,6 +21,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
@@ -26,6 +29,7 @@ import androidx.compose.ui.platform.LocalContext
 import com.cinemanas.tv.data.ApiClient
 import com.cinemanas.tv.data.AppSettings
 import com.cinemanas.tv.data.MediaDetail
+import com.cinemanas.tv.data.MediaItem
 import com.cinemanas.tv.data.PlayableItem
 import com.cinemanas.tv.data.PlaybackRequest
 import com.cinemanas.tv.data.PlayerMode
@@ -74,6 +78,19 @@ fun CinemaNasTvApp(
     var catalogRefreshToken by remember { mutableIntStateOf(0) }
     var progressRefreshToken by remember { mutableIntStateOf(0) }
     var pendingExternalMeta by remember { mutableStateOf<ActiveExternalMeta?>(null) }
+    val homeListState = rememberLazyListState()
+    var moviesGenre by rememberSaveable { mutableStateOf("") }
+    var moviesSort by rememberSaveable { mutableStateOf("added_desc") }
+    var lastSelectedMovieId by rememberSaveable { mutableStateOf<String?>(null) }
+    val moviesGridState = rememberLazyGridState()
+    var seriesGenre by rememberSaveable { mutableStateOf("") }
+    var seriesSort by rememberSaveable { mutableStateOf("added_desc") }
+    var lastSelectedSeriesId by rememberSaveable { mutableStateOf<String?>(null) }
+    val seriesGridState = rememberLazyGridState()
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var searchResults by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
+    var lastSelectedSearchId by rememberSaveable { mutableStateOf<String?>(null) }
+    val searchGridState = rememberLazyGridState()
 
     val externalPlayerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -268,6 +285,7 @@ fun CinemaNasTvApp(
                         apiClient = apiClient,
                         catalogRefreshToken = catalogRefreshToken,
                         progressRefreshToken = progressRefreshToken,
+                        listState = homeListState,
                         isCompact = isCompact,
                         onSelectMedia = { selectedDetailId = it },
                         onResumeProgress = { prog ->
@@ -302,8 +320,31 @@ fun CinemaNasTvApp(
                         baseUrl = settings.serverUrl,
                         apiClient = apiClient,
                         refreshToken = catalogRefreshToken,
+                        selectedGenre = moviesGenre,
+                        onSelectedGenreChange = { next ->
+                            if (next != moviesGenre) {
+                                scope.launch { moviesGridState.scrollToItem(0) }
+                            }
+                            moviesGenre = next
+                            lastSelectedMovieId = null
+                        },
+                        sortBy = moviesSort,
+                        onSortByChange = { next ->
+                            if (next != moviesSort) {
+                                scope.launch { moviesGridState.scrollToItem(0) }
+                            }
+                            moviesSort = next
+                            lastSelectedMovieId = null
+                        },
+                        gridState = moviesGridState,
+                        lastSelectedItemId = lastSelectedMovieId,
+                        onFocusRestored = { lastSelectedMovieId = null },
                         isCompact = isCompact,
-                        onSelectMedia = { selectedDetailId = it },
+                        isTvDevice = isTvDevice,
+                        onSelectMedia = { id ->
+                            lastSelectedMovieId = id
+                            selectedDetailId = id
+                        },
                     )
 
                     NavTab.SERIES -> CatalogGridScreen(
@@ -312,15 +353,59 @@ fun CinemaNasTvApp(
                         baseUrl = settings.serverUrl,
                         apiClient = apiClient,
                         refreshToken = catalogRefreshToken,
+                        selectedGenre = seriesGenre,
+                        onSelectedGenreChange = { next ->
+                            if (next != seriesGenre) {
+                                scope.launch { seriesGridState.scrollToItem(0) }
+                            }
+                            seriesGenre = next
+                            lastSelectedSeriesId = null
+                        },
+                        sortBy = seriesSort,
+                        onSortByChange = { next ->
+                            if (next != seriesSort) {
+                                scope.launch { seriesGridState.scrollToItem(0) }
+                            }
+                            seriesSort = next
+                            lastSelectedSeriesId = null
+                        },
+                        gridState = seriesGridState,
+                        lastSelectedItemId = lastSelectedSeriesId,
+                        onFocusRestored = { lastSelectedSeriesId = null },
                         isCompact = isCompact,
-                        onSelectMedia = { selectedDetailId = it },
+                        isTvDevice = isTvDevice,
+                        onSelectMedia = { id ->
+                            lastSelectedSeriesId = id
+                            selectedDetailId = id
+                        },
                     )
 
                     NavTab.SEARCH -> SearchScreen(
                         baseUrl = settings.serverUrl,
                         apiClient = apiClient,
+                        query = searchQuery,
+                        onQueryChange = { next ->
+                            if (next != searchQuery) {
+                                scope.launch { searchGridState.scrollToItem(0) }
+                            }
+                            searchQuery = next
+                            lastSelectedSearchId = null
+                            if (next.isBlank()) {
+                                searchResults = emptyList()
+                            }
+                        },
+                        results = searchResults,
+                        onResultsChange = { searchResults = it },
+                        gridState = searchGridState,
+                        refreshToken = catalogRefreshToken,
+                        lastSelectedItemId = lastSelectedSearchId,
+                        onFocusRestored = { lastSelectedSearchId = null },
                         isCompact = isCompact,
-                        onSelectMedia = { selectedDetailId = it },
+                        isTvDevice = isTvDevice,
+                        onSelectMedia = { id ->
+                            lastSelectedSearchId = id
+                            selectedDetailId = id
+                        },
                     )
 
                     NavTab.SETTINGS -> SettingsScreen(

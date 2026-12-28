@@ -13,8 +13,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
@@ -28,6 +30,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -46,6 +49,7 @@ import com.cinemanas.tv.ui.theme.SurfaceElevated
 import com.cinemanas.tv.ui.theme.TextMuted
 import com.cinemanas.tv.ui.theme.TextPrimary
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 private val SORT_OPTIONS = listOf(
@@ -62,23 +66,35 @@ fun CatalogGridScreen(
     baseUrl: String,
     apiClient: ApiClient,
     refreshToken: Int,
+    selectedGenre: String,
+    onSelectedGenreChange: (String) -> Unit,
+    sortBy: String,
+    onSortByChange: (String) -> Unit,
+    gridState: LazyGridState = rememberLazyGridState(),
+    lastSelectedItemId: String? = null,
+    onFocusRestored: () -> Unit = {},
     isCompact: Boolean = false,
+    isTvDevice: Boolean = false,
     onSelectMedia: (String) -> Unit,
 ) {
     val initialSnap = remember(baseUrl) { apiClient.peekCatalog(baseUrl) }
     var allItems by remember(baseUrl) { mutableStateOf(initialSnap?.items ?: emptyList()) }
     var genres by remember(baseUrl) { mutableStateOf(initialSnap?.facets?.genres ?: emptyList()) }
-    var selectedGenre by remember(mediaType) { mutableStateOf("") }
-    var sortBy by remember { mutableStateOf("added_desc") }
     var items by remember(mediaType, initialSnap) {
         mutableStateOf(
             initialSnap?.let {
-                ApiClient.filterAndSortLocally(it.items, type = mediaType, sort = "added_desc")
+                ApiClient.filterAndSortLocally(
+                    allItems = it.items,
+                    type = mediaType,
+                    genre = selectedGenre,
+                    sort = sortBy,
+                )
             } ?: emptyList()
         )
     }
     var loading by remember { mutableStateOf(initialSnap == null) }
     var error by remember { mutableStateOf<String?>(null) }
+    val restoreFocusRequester = remember(lastSelectedItemId) { FocusRequester() }
 
     LaunchedEffect(baseUrl, refreshToken) {
         val force = refreshToken > 0
@@ -106,6 +122,14 @@ fun CatalogGridScreen(
         }
     }
 
+    LaunchedEffect(lastSelectedItemId, items, isTvDevice) {
+        if (isTvDevice && !lastSelectedItemId.isNullOrBlank() && items.any { it.id == lastSelectedItemId }) {
+            delay(40)
+            runCatching { restoreFocusRequester.requestFocus() }
+            onFocusRestored()
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -130,7 +154,7 @@ fun CatalogGridScreen(
                     TvFilterChip(
                         label = label,
                         selected = sortBy == key,
-                        onClick = { sortBy = key }
+                        onClick = { onSortByChange(key) }
                     )
                 }
             }
@@ -152,7 +176,7 @@ fun CatalogGridScreen(
                         TvFilterChip(
                             label = label,
                             selected = sortBy == key,
-                            onClick = { sortBy = key }
+                            onClick = { onSortByChange(key) }
                         )
                     }
                 }
@@ -170,14 +194,14 @@ fun CatalogGridScreen(
                     TvFilterChip(
                         label = "Tutti",
                         selected = selectedGenre.isBlank(),
-                        onClick = { selectedGenre = "" }
+                        onClick = { onSelectedGenreChange("") }
                     )
                 }
                 items(genres, key = { it.name }) { g ->
                     TvFilterChip(
                         label = g.name,
                         selected = selectedGenre == g.name,
-                        onClick = { selectedGenre = if (selectedGenre == g.name) "" else g.name }
+                        onClick = { onSelectedGenreChange(if (selectedGenre == g.name) "" else g.name) }
                     )
                 }
             }
@@ -202,6 +226,7 @@ fun CatalogGridScreen(
             }
             else -> {
                 LazyVerticalGrid(
+                    state = gridState,
                     columns = if (isCompact) GridCells.Fixed(3) else GridCells.Adaptive(minSize = 152.dp),
                     horizontalArrangement = Arrangement.spacedBy(if (isCompact) 10.dp else 16.dp),
                     verticalArrangement = Arrangement.spacedBy(if (isCompact) 14.dp else 20.dp),
@@ -219,6 +244,7 @@ fun CatalogGridScreen(
                             baseUrl = baseUrl,
                             onClick = { onSelectMedia(media.id) },
                             cardWidth = Dp.Unspecified,
+                            focusRequester = if (media.id == lastSelectedItemId) restoreFocusRequester else null,
                         )
                     }
                 }

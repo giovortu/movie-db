@@ -33,6 +33,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -67,6 +69,7 @@ fun MediaPosterCard(
     cardWidth: Dp = 156.dp,
     progressFraction: Float? = null,
     subtitleOverride: String? = null,
+    focusRequester: FocusRequester? = null,
 ) {
     val context = LocalContext.current
     var isFocused by remember { mutableStateOf(false) }
@@ -128,6 +131,7 @@ fun MediaPosterCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(2f / 3f)
+                .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
                 .onFocusChanged {
                     val nowFocused = it.isFocused
                     if (nowFocused != isFocused) {

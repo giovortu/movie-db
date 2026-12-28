@@ -11,8 +11,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -123,6 +125,7 @@ fun HomeScreen(
     apiClient: ApiClient,
     catalogRefreshToken: Int,
     progressRefreshToken: Int,
+    listState: LazyListState = rememberLazyListState(),
     isCompact: Boolean = false,
     onSelectMedia: (String) -> Unit,
     onResumeProgress: (WatchProgressEntry) -> Unit,
@@ -217,6 +220,7 @@ fun HomeScreen(
             val rowSpacing = if (isCompact) 10.dp else 14.dp
 
             LazyColumn(
+                state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(top = if (isCompact) 12.dp else 18.dp, bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(if (isCompact) 10.dp else 12.dp)
