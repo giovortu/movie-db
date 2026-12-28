@@ -53,6 +53,7 @@ import com.cinemanas.tv.data.MediaItem
 import com.cinemanas.tv.ui.theme.AccentAmber
 import com.cinemanas.tv.ui.theme.AccentEmerald
 import com.cinemanas.tv.ui.theme.AccentIndigo
+import com.cinemanas.tv.ui.theme.AccentRose
 import com.cinemanas.tv.ui.theme.BgPrimary
 import com.cinemanas.tv.ui.theme.BorderSubtle
 import com.cinemanas.tv.ui.theme.SurfaceCard
@@ -267,6 +268,23 @@ fun MediaPosterCard(
                             color = AccentEmerald,
                             fontSize = 9.sp,
                             fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                if (item.favorite) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(8.dp)
+                            .background(AccentRose.copy(alpha = 0.94f), RoundedCornerShape(6.dp))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = "PREF",
+                            color = Color.White,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.ExtraBold
                         )
                     }
                 }

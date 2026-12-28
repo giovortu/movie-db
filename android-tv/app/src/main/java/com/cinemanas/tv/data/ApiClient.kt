@@ -173,6 +173,14 @@ class ApiClient(
         return res
     }
 
+    suspend fun setFavorite(baseUrl: String, payload: FavoriteTogglePayload): FavoriteToggleResponse {
+        val clean = cleanBase(baseUrl)
+        val body = json.encodeToString(payload).toRequestBody(jsonMediaType)
+        val res = postJson<FavoriteToggleResponse>("$clean/api/favorites", body)
+        invalidateCatalog()
+        return res
+    }
+
     suspend fun deleteProgress(
         baseUrl: String,
         videoPath: String,

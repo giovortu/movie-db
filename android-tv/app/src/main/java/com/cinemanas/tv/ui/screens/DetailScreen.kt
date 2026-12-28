@@ -66,6 +66,7 @@ import coil.request.ImageRequest
 import coil.size.Precision
 import com.cinemanas.tv.data.ApiClient
 import com.cinemanas.tv.data.Episode
+import com.cinemanas.tv.data.FavoriteTogglePayload
 import com.cinemanas.tv.data.MediaDetail
 import com.cinemanas.tv.data.PlayableItem
 import com.cinemanas.tv.data.PlaybackRequest
@@ -76,6 +77,7 @@ import com.cinemanas.tv.player.formatTimeMs
 import com.cinemanas.tv.ui.theme.AccentAmber
 import com.cinemanas.tv.ui.theme.AccentEmerald
 import com.cinemanas.tv.ui.theme.AccentIndigo
+import com.cinemanas.tv.ui.theme.AccentRose
 import com.cinemanas.tv.ui.theme.BgPrimary
 import com.cinemanas.tv.ui.theme.BorderSubtle
 import com.cinemanas.tv.ui.theme.SurfaceCard
@@ -110,6 +112,7 @@ fun DetailScreen(
     var selectedSeason by remember { mutableIntStateOf(1) }
     var loading by remember { mutableStateOf(true) }
     var togglingWatched by remember { mutableStateOf(false) }
+    var togglingFavorite by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
     BackHandler(onBack = onBack)
@@ -158,6 +161,30 @@ fun DetailScreen(
                 onWatchedChanged()
             }
             togglingWatched = false
+        }
+    }
+
+    fun toggleFavoriteState(targetFavorite: Boolean) {
+        val current = detail ?: return
+        if (togglingFavorite) return
+        scope.launch {
+            togglingFavorite = true
+            runCatching {
+                apiClient.setFavorite(
+                    baseUrl,
+                    FavoriteTogglePayload(
+                        itemId = current.id,
+                        favorite = targetFavorite,
+                        type = current.type,
+                        title = current.title,
+                        posterPath = current.posterPath,
+                        remotePoster = current.remotePoster,
+                    )
+                )
+                detail = apiClient.getMediaDetail(baseUrl, itemId)
+                onWatchedChanged()
+            }
+            togglingFavorite = false
         }
     }
 
@@ -507,6 +534,15 @@ fun DetailScreen(
                                         )
                                     }
                                 }
+
+                                TvDetailActionButton(
+                                    label = if (d.favorite) "Rimuovi dai preferiti" else "Aggiungi ai preferiti",
+                                    containerColor = if (d.favorite) AccentRose.copy(alpha = 0.25f) else SurfaceElevated,
+                                    contentColor = if (d.favorite) Color(0xFFFDA4AF) else TextPrimary,
+                                    borderColor = if (d.favorite) AccentRose else BorderSubtle,
+                                    enabled = !togglingFavorite,
+                                    onClick = { toggleFavoriteState(!d.favorite) },
+                                )
                             }
                         }
 

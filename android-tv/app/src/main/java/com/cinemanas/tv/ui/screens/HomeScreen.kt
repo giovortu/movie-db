@@ -1,5 +1,6 @@
 package com.cinemanas.tv.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,14 +11,17 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -26,14 +30,18 @@ import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cinemanas.tv.data.ApiClient
 import com.cinemanas.tv.data.CatalogSnapshot
+import com.cinemanas.tv.data.FavoriteTogglePayload
 import com.cinemanas.tv.data.MediaItem
 import com.cinemanas.tv.data.WatchProgressEntry
 import com.cinemanas.tv.player.formatTimeMs
@@ -42,12 +50,15 @@ import com.cinemanas.tv.ui.components.MediaPosterCard
 import com.cinemanas.tv.ui.theme.AccentAmber
 import com.cinemanas.tv.ui.theme.AccentRose
 import com.cinemanas.tv.ui.theme.BgPrimary
+import com.cinemanas.tv.ui.theme.BorderSubtle
+import com.cinemanas.tv.ui.theme.SurfaceCard
 import com.cinemanas.tv.ui.theme.TextMuted
 import com.cinemanas.tv.ui.theme.TextPrimary
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Immutable
@@ -129,16 +140,27 @@ fun HomeScreen(
     isCompact: Boolean = false,
     onSelectMedia: (String) -> Unit,
     onResumeProgress: (WatchProgressEntry) -> Unit,
+    onCatalogMutated: () -> Unit = {},
     onOpenSettings: () -> Unit,
 ) {
+    val scope = rememberCoroutineScope()
     val initialSnap = remember(baseUrl) { apiClient.peekCatalog(baseUrl) }
     val initialRows = remember(initialSnap) { initialSnap?.let { buildHomeRows(it) } ?: emptyList() }
+    val initialFavorites = remember(initialSnap) {
+        initialSnap?.items
+            ?.filter { it.favorite }
+            ?.sortedByDescending { it.favoriteAddedAt }
+            ?: emptyList()
+    }
 
     var loading by remember { mutableStateOf(initialSnap == null) }
     var error by remember { mutableStateOf<String?>(null) }
     var progressItems by remember {
         mutableStateOf(apiClient.peekProgress(baseUrl) ?: emptyList())
     }
+    var favoriteItems by remember { mutableStateOf(initialFavorites) }
+    var manageFavorites by remember { mutableStateOf(false) }
+    var removingFavoriteId by remember { mutableStateOf<String?>(null) }
     var rows by remember { mutableStateOf(initialRows) }
     val heroCandidateState = remember {
         mutableStateOf(initialSnap?.items?.firstOrNull())
@@ -154,10 +176,14 @@ fun HomeScreen(
                 val progDef = async { apiClient.getProgressCached(baseUrl, forceRefresh = force) }
                 snapDef.await() to progDef.await()
             }
-            val builtRows = withContext(Dispatchers.Default) {
-                buildHomeRows(snap)
+            val (builtRows, builtFavs) = withContext(Dispatchers.Default) {
+                buildHomeRows(snap) to snap.items
+                    .filter { it.favorite }
+                    .sortedByDescending { it.favoriteAddedAt }
             }
             progressItems = prog
+            favoriteItems = builtFavs
+            if (builtFavs.isEmpty()) manageFavorites = false
             rows = builtRows
             if (heroCandidateState.value == null) {
                 heroCandidateState.value = snap.items.firstOrNull()
@@ -280,6 +306,105 @@ fun HomeScreen(
                                         progressFraction = prog.progressFraction,
                                         subtitleOverride = subText,
                                     )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (favoriteItems.isNotEmpty()) {
+                    item(key = "favorites_row") {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = horizontalPad),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Preferiti (${favoriteItems.size})",
+                                    color = AccentRose,
+                                    fontSize = if (isCompact) 16.sp else 18.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                TvFilterChip(
+                                    label = if (manageFavorites) "Fine gestione" else "Gestisci",
+                                    selected = manageFavorites,
+                                    onClick = { manageFavorites = !manageFavorites }
+                                )
+                            }
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(rowSpacing),
+                                contentPadding = PaddingValues(
+                                    horizontal = horizontalPad,
+                                    vertical = 10.dp,
+                                )
+                            ) {
+                                items(favoriteItems, key = { "fav_${it.id}" }) { media ->
+                                    Column(
+                                        modifier = Modifier.width(rowCardWidth),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                    ) {
+                                        MediaPosterCard(
+                                            item = media,
+                                            baseUrl = baseUrl,
+                                            onClick = { onSelectMedia(media.id) },
+                                            onFocused = { heroCandidateState.value = media },
+                                            cardWidth = rowCardWidth,
+                                        )
+                                        if (manageFavorites) {
+                                            var removeFocused by remember { mutableStateOf(false) }
+                                            Surface(
+                                                onClick = {
+                                                    if (removingFavoriteId != null) return@Surface
+                                                    scope.launch {
+                                                        removingFavoriteId = media.id
+                                                        runCatching {
+                                                            apiClient.setFavorite(
+                                                                baseUrl,
+                                                                FavoriteTogglePayload(
+                                                                    itemId = media.id,
+                                                                    favorite = false,
+                                                                    type = media.type,
+                                                                    title = media.title,
+                                                                )
+                                                            )
+                                                            favoriteItems = favoriteItems.filterNot { it.id == media.id }
+                                                            if (favoriteItems.isEmpty()) manageFavorites = false
+                                                            onCatalogMutated()
+                                                        }
+                                                        removingFavoriteId = null
+                                                    }
+                                                },
+                                                enabled = removingFavoriteId != media.id,
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = if (removeFocused) AccentAmber else AccentRose.copy(alpha = 0.22f),
+                                                border = BorderStroke(
+                                                    width = if (removeFocused) 2.5.dp else 1.dp,
+                                                    color = if (removeFocused) Color.White else AccentRose,
+                                                ),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .onFocusChanged { removeFocused = it.isFocused }
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(vertical = 5.dp),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Text(
+                                                        text = "Rimuovi",
+                                                        color = if (removeFocused) BgPrimary else Color(0xFFFDA4AF),
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }

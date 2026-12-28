@@ -118,6 +118,8 @@ data class MediaItem(
     val episodeCount: Int = 0,
     val watched: Boolean = false,
     val watchedEpisodesCount: Int = 0,
+    val favorite: Boolean = false,
+    val favoriteAddedAt: String = "",
     val fileDate: String = "",
     val fileTimestampMs: Long = 0L,
 )
@@ -156,6 +158,8 @@ data class MediaDetail(
     val episodeCount: Int = 0,
     val watched: Boolean = false,
     val watchedEpisodesCount: Int = 0,
+    val favorite: Boolean = false,
+    val favoriteAddedAt: String = "",
     val episodes: List<Episode> = emptyList(),
     val videoFiles: List<VideoFile> = emptyList(),
     val videoFolders: List<String> = emptyList(),
@@ -228,6 +232,22 @@ data class WatchedTogglePayload(
 data class WatchedToggleResponse(
     val watched: Boolean = false,
     val items: List<WatchProgressEntry> = emptyList(),
+)
+
+@Serializable
+data class FavoriteTogglePayload(
+    val itemId: String = "",
+    val favorite: Boolean = true,
+    val type: String = "movie",
+    val title: String = "",
+    val posterPath: String = "",
+    val remotePoster: String = "",
+)
+
+@Serializable
+data class FavoriteToggleResponse(
+    val favorite: Boolean = false,
+    val items: List<MediaItem> = emptyList(),
 )
 
 @Serializable

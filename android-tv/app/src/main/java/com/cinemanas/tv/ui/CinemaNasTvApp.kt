@@ -311,6 +311,10 @@ fun CinemaNasTvApp(
                                 )
                             )
                         },
+                        onCatalogMutated = {
+                            apiClient.invalidateCatalog()
+                            catalogRefreshToken++
+                        },
                         onOpenSettings = { activeTab = NavTab.SETTINGS },
                     )
 
