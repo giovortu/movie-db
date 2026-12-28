@@ -163,6 +163,16 @@ class ApiClient(
         return res
     }
 
+    suspend fun setWatched(baseUrl: String, payload: WatchedTogglePayload): WatchedToggleResponse {
+        val clean = cleanBase(baseUrl)
+        val body = json.encodeToString(payload).toRequestBody(jsonMediaType)
+        val res = postJson<WatchedToggleResponse>("$clean/api/watched", body)
+        cachedProgressBaseUrl = clean
+        cachedProgress = res.items
+        invalidateCatalog()
+        return res
+    }
+
     suspend fun deleteProgress(baseUrl: String, videoPath: String): WatchProgressResponse =
         withContext(Dispatchers.IO) {
             val clean = cleanBase(baseUrl)

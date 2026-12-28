@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlaylistPlay
@@ -43,6 +44,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,6 +68,7 @@ import com.cinemanas.tv.data.PlayableItem
 import com.cinemanas.tv.data.PlaybackRequest
 import com.cinemanas.tv.data.PlayerMode
 import com.cinemanas.tv.data.WatchProgressEntry
+import com.cinemanas.tv.data.WatchedTogglePayload
 import com.cinemanas.tv.player.formatTimeMs
 import com.cinemanas.tv.ui.theme.AccentAmber
 import com.cinemanas.tv.ui.theme.AccentEmerald
@@ -79,6 +82,7 @@ import com.cinemanas.tv.ui.theme.TextPrimary
 import com.cinemanas.tv.ui.theme.TextSecondary
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -94,12 +98,15 @@ fun DetailScreen(
     onPlayExoPlayer: (PlaybackRequest) -> Unit,
     onPlayExternal: (PlayableItem, Long, MediaDetail) -> Unit,
     onPlaySeriesM3u: (MediaDetail, Int?) -> Unit,
+    onWatchedChanged: () -> Unit = {},
     onBack: () -> Unit,
 ) {
+    val scope = rememberCoroutineScope()
     var detail by remember { mutableStateOf<MediaDetail?>(null) }
     var progressMap by remember { mutableStateOf<Map<String, WatchProgressEntry>>(emptyMap()) }
     var selectedSeason by remember { mutableIntStateOf(1) }
     var loading by remember { mutableStateOf(true) }
+    var togglingWatched by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
     BackHandler(onBack = onBack)
@@ -133,6 +140,22 @@ fun DetailScreen(
     fun progressForPath(vp: String?): WatchProgressEntry? {
         if (vp.isNullOrBlank()) return null
         return progressMap[vp.replace("\\", "/").lowercase()]
+    }
+
+    fun toggleWatchedState(payload: WatchedTogglePayload) {
+        if (togglingWatched) return
+        scope.launch {
+            togglingWatched = true
+            runCatching {
+                apiClient.setWatched(baseUrl, payload)
+                val updated = apiClient.getMediaDetail(baseUrl, itemId)
+                detail = updated
+                val prog = apiClient.getProgressCached(baseUrl, forceRefresh = true)
+                progressMap = prog.associateBy { it.videoPath.replace("\\", "/").lowercase() }
+                onWatchedChanged()
+            }
+            togglingWatched = false
+        }
     }
 
     when {
@@ -326,6 +349,39 @@ fun DetailScreen(
                                                 Text("VLC / Nova", color = TextPrimary)
                                             }
                                         }
+                                    }
+
+                                    val movieVideoPath = d.videoFiles.firstOrNull()?.fullPath ?: d.videoPath
+                                    Button(
+                                        enabled = !togglingWatched,
+                                        onClick = {
+                                            toggleWatchedState(
+                                                WatchedTogglePayload(
+                                                    videoPath = movieVideoPath,
+                                                    itemId = d.id,
+                                                    type = "movie",
+                                                    title = d.title,
+                                                    posterPath = d.posterPath,
+                                                    remotePoster = d.remotePoster,
+                                                    watched = !d.watched,
+                                                )
+                                            )
+                                        },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = if (d.watched) AccentEmerald.copy(alpha = 0.22f) else SurfaceElevated,
+                                            contentColor = if (d.watched) AccentEmerald else TextPrimary,
+                                        )
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Flag,
+                                            contentDescription = null,
+                                            tint = if (d.watched) AccentEmerald else TextMuted,
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = if (d.watched) "Visto" else "Segna visto",
+                                            fontWeight = FontWeight.Bold,
+                                        )
                                     }
                                 } else {
                                     val firstEp = d.episodes.firstOrNull { it.videoPath.isNotBlank() }
@@ -689,14 +745,42 @@ fun DetailScreen(
                                             }
                                             Spacer(Modifier.width(12.dp))
                                             Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = ep.title,
-                                                    color = if (focused) AccentAmber else TextPrimary,
-                                                    fontSize = 15.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    Text(
+                                                        text = ep.title,
+                                                        color = if (focused) AccentAmber else TextPrimary,
+                                                        fontSize = 15.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f, fill = false)
+                                                    )
+                                                    if (ep.watched) {
+                                                        Row(
+                                                            modifier = Modifier
+                                                                .background(AccentEmerald.copy(alpha = 0.2f), RoundedCornerShape(6.dp))
+                                                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                                                            verticalAlignment = Alignment.CenterVertically
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Default.Flag,
+                                                                contentDescription = "Episodio visto",
+                                                                tint = AccentEmerald,
+                                                                modifier = Modifier.size(12.dp)
+                                                            )
+                                                            Spacer(Modifier.width(3.dp))
+                                                            Text(
+                                                                text = "VISTO",
+                                                                color = AccentEmerald,
+                                                                fontSize = 10.sp,
+                                                                fontWeight = FontWeight.ExtraBold
+                                                            )
+                                                        }
+                                                    }
+                                                }
                                                 if (ep.overview.isNotBlank()) {
                                                     Text(
                                                         text = ep.overview,
@@ -720,6 +804,37 @@ fun DetailScreen(
                                                         color = AccentAmber,
                                                         fontSize = 12.sp,
                                                         fontWeight = FontWeight.Bold
+                                                    )
+                                                }
+                                                Surface(
+                                                    onClick = {
+                                                        toggleWatchedState(
+                                                            WatchedTogglePayload(
+                                                                videoPath = ep.videoPath,
+                                                                itemId = d.id,
+                                                                type = "episode",
+                                                                title = d.title,
+                                                                subtitle = "$epCode - ${ep.title}",
+                                                                season = ep.season,
+                                                                episode = ep.episode,
+                                                                posterPath = d.posterPath,
+                                                                remotePoster = d.remotePoster,
+                                                                watched = !ep.watched,
+                                                            )
+                                                        )
+                                                    },
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    color = if (ep.watched) AccentEmerald.copy(alpha = 0.22f) else BgPrimary.copy(alpha = 0.7f),
+                                                    border = BorderStroke(
+                                                        1.dp,
+                                                        if (ep.watched) AccentEmerald else BorderSubtle
+                                                    ),
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Flag,
+                                                        contentDescription = if (ep.watched) "Segna non visto" else "Segna visto",
+                                                        tint = if (ep.watched) AccentEmerald else TextMuted,
+                                                        modifier = Modifier.padding(6.dp).size(16.dp)
                                                     )
                                                 }
                                                 Icon(

@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Tv
@@ -48,6 +49,7 @@ import coil.size.Precision
 import com.cinemanas.tv.data.ApiClient
 import com.cinemanas.tv.data.MediaItem
 import com.cinemanas.tv.ui.theme.AccentAmber
+import com.cinemanas.tv.ui.theme.AccentEmerald
 import com.cinemanas.tv.ui.theme.AccentIndigo
 import com.cinemanas.tv.ui.theme.BgPrimary
 import com.cinemanas.tv.ui.theme.BorderSubtle
@@ -214,6 +216,54 @@ fun MediaPosterCard(
                                 fontWeight = FontWeight.Bold
                             )
                         }
+                    }
+                }
+
+                if (!isTv && item.watched) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(8.dp)
+                            .background(AccentEmerald.copy(alpha = 0.94f), RoundedCornerShape(6.dp))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Flag,
+                            contentDescription = "Film visto",
+                            tint = BgPrimary,
+                            modifier = Modifier.size(11.dp)
+                        )
+                        Spacer(Modifier.width(3.dp))
+                        Text(
+                            text = "VISTO",
+                            color = BgPrimary,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                } else if (isTv && item.watchedEpisodesCount > 0) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(8.dp)
+                            .background(BgPrimary.copy(alpha = 0.88f), RoundedCornerShape(6.dp))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Flag,
+                            contentDescription = "Episodi visti",
+                            tint = AccentEmerald,
+                            modifier = Modifier.size(11.dp)
+                        )
+                        Spacer(Modifier.width(3.dp))
+                        Text(
+                            text = "${item.watchedEpisodesCount}/${item.episodeCount}",
+                            color = AccentEmerald,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
 

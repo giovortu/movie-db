@@ -103,7 +103,9 @@ fun CinemaNasTvApp(
                             )
                         )
                     }
+                    apiClient.invalidateCatalog()
                     apiClient.invalidateProgress()
+                    catalogRefreshToken++
                     progressRefreshToken++
                 }
             }
@@ -213,7 +215,9 @@ fun CinemaNasTvApp(
                 },
                 onClose = {
                     activePlayback = null
+                    apiClient.invalidateCatalog()
                     apiClient.invalidateProgress()
+                    catalogRefreshToken++
                     progressRefreshToken++
                 },
             )
@@ -244,6 +248,12 @@ fun CinemaNasTvApp(
                     )
                 },
                 onPlaySeriesM3u = { detail, season -> launchSeriesM3u(detail, season) },
+                onWatchedChanged = {
+                    apiClient.invalidateCatalog()
+                    apiClient.invalidateProgress()
+                    catalogRefreshToken++
+                    progressRefreshToken++
+                },
                 onBack = {
                     selectedDetailId = null
                 },

@@ -70,6 +70,7 @@ data class Episode(
     val videoFileName: String = "",
     val nfoPath: String = "",
     val sizeBytes: Long? = null,
+    val watched: Boolean = false,
 )
 
 @Immutable
@@ -115,6 +116,8 @@ data class MediaItem(
     val videoFormat: String = "",
     val seasonCount: Int = 0,
     val episodeCount: Int = 0,
+    val watched: Boolean = false,
+    val watchedEpisodesCount: Int = 0,
     val fileDate: String = "",
     val fileTimestampMs: Long = 0L,
 )
@@ -151,6 +154,8 @@ data class MediaDetail(
     val videoFormat: String = "",
     val seasonCount: Int = 0,
     val episodeCount: Int = 0,
+    val watched: Boolean = false,
+    val watchedEpisodesCount: Int = 0,
     val episodes: List<Episode> = emptyList(),
     val videoFiles: List<VideoFile> = emptyList(),
     val videoFolders: List<String> = emptyList(),
@@ -190,6 +195,8 @@ data class WatchProgressEntry(
     val posterUrl: String = "",
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
+    val watched: Boolean = false,
+    val watchedAt: String = "",
     val updatedAt: String = "",
 ) {
     val progressFraction: Float
@@ -198,6 +205,27 @@ data class WatchProgressEntry(
 
 @Serializable
 data class WatchProgressResponse(
+    val items: List<WatchProgressEntry> = emptyList(),
+    val watched: List<WatchProgressEntry> = emptyList(),
+)
+
+@Serializable
+data class WatchedTogglePayload(
+    val videoPath: String = "",
+    val itemId: String = "",
+    val type: String = "movie",
+    val title: String = "",
+    val subtitle: String = "",
+    val season: Int? = null,
+    val episode: Int? = null,
+    val posterPath: String = "",
+    val remotePoster: String = "",
+    val watched: Boolean = true,
+)
+
+@Serializable
+data class WatchedToggleResponse(
+    val watched: Boolean = false,
     val items: List<WatchProgressEntry> = emptyList(),
 )
 
