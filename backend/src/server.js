@@ -44,9 +44,13 @@ import {
   loadProgress,
   saveProgress,
   upsertProgressEntry,
+  setWatchedEntry,
   deleteProgressEntry,
   listProgressEntries,
+  listWatchedEntries,
+  buildWatchedLookup,
   normalizeProgressKey,
+  makeItemWatchedKey,
 } from './progressStore.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -600,13 +604,64 @@ app.get('/api/media', (req, res) => {
     }
   });
 
+  const { watchedKeys, inProgressByKey } = buildWatchedLookup(watchProgress);
+
+  const isVideoPathWatched = (vp) => {
+    if (!vp) return false;
+    return (
+      watchedKeys.has(normalizeProgressKey(vp)) ||
+      watchedKeys.has(normalizeProgressKey(toRuntimeNasPath(vp)))
+    );
+  };
+
+  const getVideoProgress = (vp) => {
+    if (!vp) return null;
+    return (
+      inProgressByKey.get(normalizeProgressKey(vp)) ||
+      inProgressByKey.get(normalizeProgressKey(toRuntimeNasPath(vp))) ||
+      null
+    );
+  };
+
   const lightItems = filtered.map((item) => {
     const enriched = enrichImageUrls(item);
     // Riduzione payload per la lista principale (gli episodi completi sono in /api/media/:id)
     const { episodes, ...rest } = enriched;
+    let watched = false;
+    let watchedEpisodesCount = 0;
+    let progress = null;
+
+    if (item.type === 'movie') {
+      const paths = [
+        ...(item.videoPaths || []),
+        ...(item.videoPath ? [item.videoPath] : []),
+      ];
+      watched =
+        watchedKeys.has(makeItemWatchedKey(item.id)) ||
+        paths.some((vp) => isVideoPathWatched(vp));
+      for (const vp of paths) {
+        const p = getVideoProgress(vp);
+        if (p) {
+          progress = p;
+          break;
+        }
+      }
+    } else if (item.type === 'tvshow') {
+      const eps = Array.isArray(item.episodes) ? item.episodes : [];
+      for (const ep of eps) {
+        if (ep.videoPath && isVideoPathWatched(ep.videoPath)) {
+          watchedEpisodesCount++;
+        }
+      }
+      watched = eps.length > 0 && watchedEpisodesCount >= eps.length;
+    }
+
     return {
       ...rest,
       actors: (rest.actors || []).slice(0, 6),
+      watched,
+      watchedEpisodesCount,
+      progress,
     };
   });
 
@@ -769,16 +824,72 @@ app.get('/api/media/:id', async (req, res) => {
       folderVideos.map((v) => [v.fullPath.toLowerCase(), v.sizeBytes])
     );
 
+    const { watchedKeys, inProgressByKey } = buildWatchedLookup(watchProgress);
+    const isEpWatched = (vp) =>
+      Boolean(
+        vp &&
+          (watchedKeys.has(normalizeProgressKey(vp)) ||
+            watchedKeys.has(normalizeProgressKey(toRuntimeNasPath(vp))))
+      );
+    const getEpProg = (vp) =>
+      vp
+        ? inProgressByKey.get(normalizeProgressKey(vp)) ||
+          inProgressByKey.get(normalizeProgressKey(toRuntimeNasPath(vp))) ||
+          null
+        : null;
+
     if (Array.isArray(enriched.episodes)) {
       enriched.episodes = enriched.episodes.map((ep) => ({
         ...ep,
         sizeBytes: ep.videoPath
           ? sizeByPath.get(toRuntimeNasPath(ep.videoPath).toLowerCase()) ?? null
           : null,
+        watched: isEpWatched(ep.videoPath),
+        progress: getEpProg(ep.videoPath),
       }));
     }
 
     videoFiles = folderVideos;
+  }
+
+  const { watchedKeys: detailWatchedKeys, inProgressByKey: detailProgressMap } =
+    buildWatchedLookup(watchProgress);
+  const checkWatchedPath = (vp) =>
+    Boolean(
+      vp &&
+        (detailWatchedKeys.has(normalizeProgressKey(vp)) ||
+          detailWatchedKeys.has(normalizeProgressKey(toRuntimeNasPath(vp))))
+    );
+  const findProgressPath = (vp) =>
+    vp
+      ? detailProgressMap.get(normalizeProgressKey(vp)) ||
+        detailProgressMap.get(normalizeProgressKey(toRuntimeNasPath(vp))) ||
+        null
+      : null;
+
+  let watched = false;
+  let watchedEpisodesCount = 0;
+  let progress = null;
+  if (item.type === 'movie') {
+    const allMoviePaths = [
+      ...videoFiles.map((v) => v.fullPath),
+      ...(item.videoPaths || []),
+      ...(item.videoPath ? [item.videoPath] : []),
+    ];
+    watched =
+      detailWatchedKeys.has(makeItemWatchedKey(item.id)) ||
+      allMoviePaths.some((vp) => checkWatchedPath(vp));
+    for (const vp of allMoviePaths) {
+      const p = findProgressPath(vp);
+      if (p) {
+        progress = p;
+        break;
+      }
+    }
+  } else if (item.type === 'tvshow') {
+    const eps = Array.isArray(enriched.episodes) ? enriched.episodes : [];
+    watchedEpisodesCount = eps.filter((e) => e.watched).length;
+    watched = eps.length > 0 && watchedEpisodesCount >= eps.length;
   }
 
   const videoFolders = Array.from(
@@ -791,6 +902,9 @@ app.get('/api/media/:id', async (req, res) => {
 
   res.json({
     ...enriched,
+    watched,
+    watchedEpisodesCount,
+    progress,
     videoFiles,
     videoFolders,
   });
@@ -2824,10 +2938,11 @@ app.get('/api/stream/series/:id/playlist.m3u', async (req, res) => {
   return res.send(m3u);
 });
 
-// Watch progress API ("Continua a guardare" sincronizzato tra dispositivi / Google TV)
+// Watch progress API ("Continua a guardare" e stato "Visto" sincronizzati tra dispositivi / Google TV)
 app.get('/api/progress', (_req, res) => {
   const items = listProgressEntries(watchProgress).map(enrichImageUrls);
-  res.json({ items });
+  const watched = listWatchedEntries(watchProgress).map(enrichImageUrls);
+  res.json({ items, watched });
 });
 
 app.post('/api/progress', async (req, res) => {
@@ -2836,13 +2951,20 @@ app.post('/api/progress', async (req, res) => {
     if (!body.videoPath) {
       return res.status(400).json({ error: 'Parametro videoPath obbligatorio' });
     }
-    const result = upsertProgressEntry(watchProgress, body);
+    const normalizedPayload = {
+      ...body,
+      videoPath: toRuntimeNasPath(body.videoPath),
+    };
+    const result = upsertProgressEntry(watchProgress, normalizedPayload);
     await saveProgress(PROGRESS_FILE, watchProgress);
     const items = listProgressEntries(watchProgress).map(enrichImageUrls);
+    const watched = listWatchedEntries(watchProgress).map(enrichImageUrls);
     res.json({
       completed: result.completed,
+      watched: result.watched,
       item: result.item ? enrichImageUrls(result.item) : null,
       items,
+      watchedItems: watched,
     });
   } catch (err) {
     res.status(400).json({ error: err.message || 'Errore salvataggio avanzamento' });
@@ -2851,15 +2973,49 @@ app.post('/api/progress', async (req, res) => {
 
 app.delete('/api/progress', async (req, res) => {
   const videoPath = req.query.videoPath ? String(req.query.videoPath) : '';
+  const clearWatched = req.query.clearWatched === 'true';
   if (!videoPath) {
     return res.status(400).json({ error: 'Parametro videoPath obbligatorio' });
   }
-  const removed = deleteProgressEntry(watchProgress, videoPath);
+  const removed =
+    deleteProgressEntry(watchProgress, toRuntimeNasPath(videoPath), { clearWatched }) ||
+    deleteProgressEntry(watchProgress, videoPath, { clearWatched });
   if (removed) {
     await saveProgress(PROGRESS_FILE, watchProgress);
   }
   const items = listProgressEntries(watchProgress).map(enrichImageUrls);
-  res.json({ removed, items });
+  const watched = listWatchedEntries(watchProgress).map(enrichImageUrls);
+  res.json({ removed, items, watched });
+});
+
+// Segna manualmente un film o un episodio come "Visto" / "Non visto"
+app.post('/api/watched', async (req, res) => {
+  try {
+    const body = req.body || {};
+    if (!body.videoPath && !body.itemId) {
+      return res.status(400).json({ error: 'Parametro videoPath o itemId obbligatorio' });
+    }
+    const runtimeVideoPath = body.videoPath ? toRuntimeNasPath(body.videoPath) : '';
+    // Rimuovi eventuale vecchia chiave non normalizzata se presente
+    if (body.videoPath && runtimeVideoPath !== body.videoPath) {
+      deleteProgressEntry(watchProgress, body.videoPath, { clearWatched: true });
+    }
+    const result = setWatchedEntry(watchProgress, {
+      ...body,
+      videoPath: runtimeVideoPath,
+    });
+    await saveProgress(PROGRESS_FILE, watchProgress);
+    const items = listProgressEntries(watchProgress).map(enrichImageUrls);
+    const watched = listWatchedEntries(watchProgress).map(enrichImageUrls);
+    res.json({
+      watched: result.watched,
+      item: result.item ? enrichImageUrls(result.item) : null,
+      items,
+      watchedItems: watched,
+    });
+  } catch (err) {
+    res.status(400).json({ error: err.message || 'Errore aggiornamento stato visto' });
+  }
 });
 
 async function start() {
