@@ -188,7 +188,12 @@ fun SearchScreen(
                     columns = if (isCompact) GridCells.Fixed(3) else GridCells.Adaptive(minSize = 152.dp),
                     horizontalArrangement = Arrangement.spacedBy(if (isCompact) 10.dp else 16.dp),
                     verticalArrangement = Arrangement.spacedBy(if (isCompact) 14.dp else 20.dp),
-                    contentPadding = PaddingValues(bottom = 28.dp),
+                    contentPadding = PaddingValues(
+                        start = 10.dp,
+                        end = 10.dp,
+                        top = 10.dp,
+                        bottom = 28.dp,
+                    ),
                     modifier = Modifier.fillMaxSize()
                 ) {
                     items(results, key = { it.id }) { media ->

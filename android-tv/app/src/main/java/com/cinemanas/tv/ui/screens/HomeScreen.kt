@@ -217,33 +217,37 @@ fun HomeScreen(
             val rowSpacing = if (isCompact) 10.dp else 14.dp
 
             LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = horizontalPad),
+                modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(top = if (isCompact) 12.dp else 18.dp, bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(if (isCompact) 18.dp else 22.dp)
+                verticalArrangement = Arrangement.spacedBy(if (isCompact) 10.dp else 12.dp)
             ) {
                 item(key = "hero_banner") {
-                    DebouncedHeroBanner(
-                        heroCandidateState = heroCandidateState,
-                        baseUrl = baseUrl,
-                        isCompact = isCompact,
-                        onSelectMedia = onSelectMedia,
-                    )
+                    Box(modifier = Modifier.padding(horizontal = horizontalPad)) {
+                        DebouncedHeroBanner(
+                            heroCandidateState = heroCandidateState,
+                            baseUrl = baseUrl,
+                            isCompact = isCompact,
+                            onSelectMedia = onSelectMedia,
+                        )
+                    }
                 }
 
                 if (progressItems.isNotEmpty()) {
                     item(key = "continue_watching") {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
                                 text = "Continua a guardare",
                                 color = AccentAmber,
                                 fontSize = if (isCompact) 16.sp else 18.sp,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = horizontalPad)
                             )
                             LazyRow(
                                 horizontalArrangement = Arrangement.spacedBy(rowSpacing),
-                                contentPadding = PaddingValues(end = horizontalPad)
+                                contentPadding = PaddingValues(
+                                    horizontal = horizontalPad,
+                                    vertical = 10.dp,
+                                )
                             ) {
                                 items(progressItems, key = { it.videoPath }) { prog ->
                                     val pseudoItem = remember(prog) {
@@ -279,9 +283,11 @@ fun HomeScreen(
                 }
 
                 items(rows, key = { it.title }) { row ->
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = horizontalPad),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -294,7 +300,10 @@ fun HomeScreen(
                         }
                         LazyRow(
                             horizontalArrangement = Arrangement.spacedBy(rowSpacing),
-                            contentPadding = PaddingValues(end = horizontalPad)
+                            contentPadding = PaddingValues(
+                                horizontal = horizontalPad,
+                                vertical = 10.dp,
+                            )
                         ) {
                             items(row.items, key = { "${row.title}_${it.id}" }) { media ->
                                 MediaPosterCard(

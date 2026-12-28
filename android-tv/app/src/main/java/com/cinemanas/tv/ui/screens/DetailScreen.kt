@@ -1,6 +1,8 @@
 package com.cinemanas.tv.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -25,17 +27,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Flag
-import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Star
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -49,9 +48,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -169,7 +172,11 @@ fun DetailScreen(
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(error.orEmpty(), color = TextMuted)
                     Spacer(Modifier.height(12.dp))
-                    OutlinedButton(onClick = onBack) { Text("Indietro") }
+                    TvDetailActionButton(
+                        label = "Indietro",
+                        icon = Icons.AutoMirrored.Filled.ArrowBack,
+                        onClick = onBack,
+                    )
                 }
             }
         }
@@ -312,16 +319,26 @@ fun DetailScreen(
                 ) {
                     // Header row: Poster + Title + Metadata + Action Buttons
                     item {
+                        val primaryPlayFocus = remember(d.id) { FocusRequester() }
+                        LaunchedEffect(d.id, isTvDevice) {
+                            if (isTvDevice) {
+                                runCatching { primaryPlayFocus.requestFocus() }
+                            }
+                        }
+
                         val headerActionButtons: @Composable () -> Unit = {
                             FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                OutlinedButton(onClick = onBack) {
-                                    Icon(Icons.AutoMirrored.Filled.ArrowBack, null)
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Indietro")
-                                }
+                                TvDetailActionButton(
+                                    label = "Indietro",
+                                    icon = Icons.AutoMirrored.Filled.ArrowBack,
+                                    containerColor = BgPrimary.copy(alpha = 0.65f),
+                                    contentColor = TextPrimary,
+                                    borderColor = BorderSubtle,
+                                    onClick = onBack,
+                                )
 
                                 if (!isTv) {
                                     val req = buildMovieRequest()
@@ -329,7 +346,19 @@ fun DetailScreen(
                                         val movieVideoPath = req.queue.first().videoPath
                                         val prog = progressForPath(movieVideoPath)
                                         val hasResume = prog != null && prog.positionMs > 0L
-                                        Button(
+                                        TvDetailActionButton(
+                                            label = when {
+                                                hasResume -> "Riprendi (${formatTimeMs(prog!!.positionMs)}) • ${playerMode.label.substringBefore(" ")}"
+                                                d.watched -> "Guarda dall'inizio"
+                                                else -> "Riproduci (${playerMode.label.substringBefore(" ")})"
+                                            },
+                                            icon = Icons.Default.PlayArrow,
+                                            containerColor = AccentEmerald,
+                                            focusedContainerColor = Color(0xFF34D399),
+                                            contentColor = BgPrimary,
+                                            focusedContentColor = BgPrimary,
+                                            borderColor = AccentEmerald,
+                                            modifier = Modifier.focusRequester(primaryPlayFocus),
                                             onClick = {
                                                 if (!hasResume && d.watched) {
                                                     playFromStart(req, movieVideoPath)
@@ -337,60 +366,48 @@ fun DetailScreen(
                                                     onPlayConfigured(req)
                                                 }
                                             },
-                                            colors = ButtonDefaults.buttonColors(
-                                                containerColor = AccentEmerald,
-                                                contentColor = BgPrimary
-                                            )
-                                        ) {
-                                            Icon(Icons.Default.PlayArrow, null)
-                                            Spacer(Modifier.width(6.dp))
-                                            Text(
-                                                text = when {
-                                                    hasResume -> "Riprendi (${formatTimeMs(prog!!.positionMs)}) • ${playerMode.label.substringBefore(" ")}"
-                                                    d.watched -> "Guarda dall'inizio"
-                                                    else -> "Riproduci (${playerMode.label.substringBefore(" ")})"
-                                                },
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                        }
+                                        )
 
                                         if (hasResume) {
-                                            Button(
+                                            TvDetailActionButton(
+                                                label = "Guarda dall'inizio",
+                                                containerColor = SurfaceElevated,
+                                                contentColor = TextPrimary,
                                                 onClick = { playFromStart(req, movieVideoPath) },
-                                                colors = ButtonDefaults.buttonColors(
-                                                    containerColor = SurfaceElevated,
-                                                    contentColor = TextPrimary
-                                                )
-                                            ) {
-                                                Text("Guarda dall'inizio", fontWeight = FontWeight.SemiBold)
-                                            }
+                                            )
                                         }
 
                                         if (playerMode != PlayerMode.EXOPLAYER) {
-                                            Button(
+                                            TvDetailActionButton(
+                                                label = "Player Integrato",
+                                                icon = Icons.Default.PlayArrow,
+                                                iconTint = AccentAmber,
+                                                containerColor = SurfaceElevated,
+                                                contentColor = TextPrimary,
                                                 onClick = { onPlayExoPlayer(req) },
-                                                colors = ButtonDefaults.buttonColors(containerColor = SurfaceElevated)
-                                            ) {
-                                                Icon(Icons.Default.PlayArrow, null, tint = AccentAmber)
-                                                Spacer(Modifier.width(4.dp))
-                                                Text("Player Integrato", color = TextPrimary)
-                                            }
+                                            )
                                         } else {
-                                            Button(
+                                            TvDetailActionButton(
+                                                label = "VLC / Nova",
+                                                icon = Icons.AutoMirrored.Filled.OpenInNew,
+                                                iconTint = AccentAmber,
+                                                containerColor = SurfaceElevated,
+                                                contentColor = TextPrimary,
                                                 onClick = {
                                                     onPlayExternal(req.queue.first(), req.startPositionMs, d)
                                                 },
-                                                colors = ButtonDefaults.buttonColors(containerColor = SurfaceElevated)
-                                            ) {
-                                                Icon(Icons.Default.OpenInNew, null, tint = AccentAmber)
-                                                Spacer(Modifier.width(4.dp))
-                                                Text("VLC / Nova", color = TextPrimary)
-                                            }
+                                            )
                                         }
                                     }
 
                                     val movieVideoPath = d.videoFiles.firstOrNull()?.fullPath ?: d.videoPath
-                                    Button(
+                                    TvDetailActionButton(
+                                        label = if (d.watched) "Resetta visto" else "Segna visto",
+                                        icon = Icons.Default.Flag,
+                                        iconTint = if (d.watched) AccentEmerald else TextMuted,
+                                        containerColor = if (d.watched) AccentEmerald.copy(alpha = 0.22f) else SurfaceElevated,
+                                        contentColor = if (d.watched) AccentEmerald else TextPrimary,
+                                        borderColor = if (d.watched) AccentEmerald else BorderSubtle,
                                         enabled = !togglingWatched,
                                         onClick = {
                                             toggleWatchedState(
@@ -405,22 +422,7 @@ fun DetailScreen(
                                                 )
                                             )
                                         },
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = if (d.watched) AccentEmerald.copy(alpha = 0.22f) else SurfaceElevated,
-                                            contentColor = if (d.watched) AccentEmerald else TextPrimary,
-                                        )
-                                    ) {
-                                        Icon(
-                                            Icons.Default.Flag,
-                                            contentDescription = null,
-                                            tint = if (d.watched) AccentEmerald else TextMuted,
-                                        )
-                                        Spacer(Modifier.width(6.dp))
-                                        Text(
-                                            text = if (d.watched) "Resetta visto" else "Segna visto",
-                                            fontWeight = FontWeight.Bold,
-                                        )
-                                    }
+                                    )
                                 } else {
                                     val playableEpisodes = d.episodes.filter { it.videoPath.isNotBlank() }
                                     val inProgressEp = playableEpisodes
@@ -436,7 +438,19 @@ fun DetailScreen(
                                             val epProg = progressForPath(targetEp.videoPath)
                                             val epHasResume = epProg != null && epProg.positionMs > 0L
                                             val epCode = "S${targetEp.season.toString().padStart(2, '0')}E${targetEp.episode.toString().padStart(2, '0')}"
-                                            Button(
+                                            TvDetailActionButton(
+                                                label = when {
+                                                    epHasResume -> "Riprendi $epCode (${formatTimeMs(epProg!!.positionMs)})"
+                                                    targetEp.watched -> "Guarda $epCode dall'inizio"
+                                                    else -> "Riproduci $epCode"
+                                                },
+                                                icon = Icons.Default.PlayArrow,
+                                                containerColor = AccentEmerald,
+                                                focusedContainerColor = Color(0xFF34D399),
+                                                contentColor = BgPrimary,
+                                                focusedContentColor = BgPrimary,
+                                                borderColor = AccentEmerald,
+                                                modifier = Modifier.focusRequester(primaryPlayFocus),
                                                 onClick = {
                                                     if (!epHasResume && targetEp.watched) {
                                                         playFromStart(req, targetEp.videoPath)
@@ -444,47 +458,28 @@ fun DetailScreen(
                                                         onPlayConfigured(req)
                                                     }
                                                 },
-                                                colors = ButtonDefaults.buttonColors(
-                                                    containerColor = AccentEmerald,
-                                                    contentColor = BgPrimary
-                                                )
-                                            ) {
-                                                Icon(Icons.Default.PlayArrow, null)
-                                                Spacer(Modifier.width(6.dp))
-                                                Text(
-                                                    text = when {
-                                                        epHasResume -> "Riprendi $epCode (${formatTimeMs(epProg!!.positionMs)})"
-                                                        targetEp.watched -> "Guarda $epCode dall'inizio"
-                                                        else -> "Riproduci $epCode"
-                                                    },
-                                                    fontWeight = FontWeight.Bold
-                                                )
-                                            }
+                                            )
                                             if (epHasResume) {
-                                                Button(
+                                                TvDetailActionButton(
+                                                    label = "Dall'inizio",
+                                                    containerColor = SurfaceElevated,
+                                                    contentColor = TextPrimary,
                                                     onClick = { playFromStart(req, targetEp.videoPath) },
-                                                    colors = ButtonDefaults.buttonColors(
-                                                        containerColor = SurfaceElevated,
-                                                        contentColor = TextPrimary
-                                                    )
-                                                ) {
-                                                    Text("Dall'inizio", fontWeight = FontWeight.SemiBold)
-                                                }
+                                                )
                                             }
                                         }
                                     }
                                     if (d.episodes.any { it.videoPath.isNotBlank() } || d.videoFiles.isNotEmpty()) {
-                                        Button(
+                                        TvDetailActionButton(
+                                            label = "Serie completa (.m3u)",
+                                            icon = Icons.AutoMirrored.Filled.PlaylistPlay,
+                                            containerColor = AccentAmber,
+                                            focusedContainerColor = Color(0xFFFCD34D),
+                                            contentColor = BgPrimary,
+                                            focusedContentColor = BgPrimary,
+                                            borderColor = AccentAmber,
                                             onClick = { onPlaySeriesM3u(d, null) },
-                                            colors = ButtonDefaults.buttonColors(
-                                                containerColor = AccentAmber,
-                                                contentColor = BgPrimary
-                                            )
-                                        ) {
-                                            Icon(Icons.Default.PlaylistPlay, null)
-                                            Spacer(Modifier.width(6.dp))
-                                            Text("Serie completa (.m3u)", fontWeight = FontWeight.Bold)
-                                        }
+                                        )
                                     }
                                 }
                             }
@@ -883,6 +878,7 @@ fun DetailScreen(
                                                     )
                                                 }
                                                 if (epHasResume || ep.watched) {
+                                                    var restartFocused by remember { mutableStateOf(false) }
                                                     Surface(
                                                         onClick = {
                                                             buildEpisodeRequest(ep, fromStart = true)?.let { req ->
@@ -890,18 +886,23 @@ fun DetailScreen(
                                                             }
                                                         },
                                                         shape = RoundedCornerShape(8.dp),
-                                                        color = BgPrimary.copy(alpha = 0.7f),
-                                                        border = BorderStroke(1.dp, BorderSubtle),
+                                                        color = if (restartFocused) AccentAmber else BgPrimary.copy(alpha = 0.7f),
+                                                        border = BorderStroke(
+                                                            width = if (restartFocused) 2.dp else 1.dp,
+                                                            color = if (restartFocused) Color.White else BorderSubtle,
+                                                        ),
+                                                        modifier = Modifier.onFocusChanged { restartFocused = it.isFocused }
                                                     ) {
                                                         Text(
                                                             text = "Dall'inizio",
-                                                            color = TextPrimary,
+                                                            color = if (restartFocused) BgPrimary else TextPrimary,
                                                             fontSize = 11.sp,
-                                                            fontWeight = FontWeight.SemiBold,
+                                                            fontWeight = if (restartFocused) FontWeight.Bold else FontWeight.SemiBold,
                                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
                                                         )
                                                     }
                                                 }
+                                                var flagFocused by remember { mutableStateOf(false) }
                                                 Surface(
                                                     onClick = {
                                                         toggleWatchedState(
@@ -920,16 +921,29 @@ fun DetailScreen(
                                                         )
                                                     },
                                                     shape = RoundedCornerShape(8.dp),
-                                                    color = if (ep.watched) AccentEmerald.copy(alpha = 0.22f) else BgPrimary.copy(alpha = 0.7f),
+                                                    color = when {
+                                                        flagFocused -> AccentAmber
+                                                        ep.watched -> AccentEmerald.copy(alpha = 0.22f)
+                                                        else -> BgPrimary.copy(alpha = 0.7f)
+                                                    },
                                                     border = BorderStroke(
-                                                        1.dp,
-                                                        if (ep.watched) AccentEmerald else BorderSubtle
+                                                        width = if (flagFocused) 2.dp else 1.dp,
+                                                        color = when {
+                                                            flagFocused -> Color.White
+                                                            ep.watched -> AccentEmerald
+                                                            else -> BorderSubtle
+                                                        },
                                                     ),
+                                                    modifier = Modifier.onFocusChanged { flagFocused = it.isFocused }
                                                 ) {
                                                     Icon(
                                                         imageVector = Icons.Default.Flag,
                                                         contentDescription = if (ep.watched) "Resetta visto" else "Segna visto",
-                                                        tint = if (ep.watched) AccentEmerald else TextMuted,
+                                                        tint = when {
+                                                            flagFocused -> BgPrimary
+                                                            ep.watched -> AccentEmerald
+                                                            else -> TextMuted
+                                                        },
                                                         modifier = Modifier.padding(6.dp).size(16.dp)
                                                     )
                                                 }
@@ -981,6 +995,71 @@ fun DetailScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun TvDetailActionButton(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    iconTint: Color? = null,
+    containerColor: Color = SurfaceElevated,
+    focusedContainerColor: Color = AccentAmber,
+    contentColor: Color = TextPrimary,
+    focusedContentColor: Color = BgPrimary,
+    borderColor: Color = BorderSubtle,
+    focusedBorderColor: Color = Color.White,
+    enabled: Boolean = true,
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(
+        targetValue = if (isFocused) 1.06f else 1f,
+        animationSpec = tween(durationMillis = 100),
+        label = "detailBtnScale",
+    )
+    val effectiveContainer = if (isFocused) focusedContainerColor else containerColor
+    val effectiveContent = if (isFocused) focusedContentColor else contentColor
+    val effectiveIconTint = if (isFocused) focusedContentColor else (iconTint ?: contentColor)
+
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(999.dp),
+        color = effectiveContainer,
+        border = BorderStroke(
+            width = if (isFocused) 3.dp else 1.dp,
+            color = if (isFocused) focusedBorderColor else borderColor,
+        ),
+        shadowElevation = if (isFocused) 8.dp else 0.dp,
+        modifier = modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .onFocusChanged { isFocused = it.isFocused }
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = effectiveIconTint,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Text(
+                text = label,
+                color = effectiveContent,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+            )
         }
     }
 }
