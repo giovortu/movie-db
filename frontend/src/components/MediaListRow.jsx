@@ -109,6 +109,15 @@ export default function MediaListRow({
               </span>
             )}
 
+            {item.favorite && (
+              <span
+                className="inline-flex items-center px-1.5 sm:px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-rose-500/20 text-rose-300 border border-rose-500/40 shrink-0"
+                title="Nei preferiti"
+              >
+                Preferito
+              </span>
+            )}
+
             {item.videoFormat && (
               <span className="hidden sm:inline-block text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800/80 text-slate-400 border border-slate-700">
                 {item.videoFormat}

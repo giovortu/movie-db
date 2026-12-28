@@ -80,7 +80,7 @@ export default function MediaCard({
           )}
         </div>
 
-        {/* Watched Flag Badge (Movies on main list) & Progress Bar */}
+        {/* Watched Flag Badge (Movies on main list), Favorite Badge & Progress Bar */}
         {isMovieWatched && (
           <div className="absolute bottom-2 left-2 z-10 pointer-events-none">
             <span
@@ -89,6 +89,16 @@ export default function MediaCard({
             >
               <Flag className="w-2.5 h-2.5 sm:w-3 sm:h-3 fill-slate-950" />
               Visto
+            </span>
+          </div>
+        )}
+        {item.favorite && (
+          <div className="absolute bottom-2 right-2 z-10 pointer-events-none">
+            <span
+              className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] sm:text-[11px] font-bold uppercase tracking-wide bg-rose-500/95 text-white border border-rose-300/50 shadow-lg"
+              title="Nei preferiti"
+            >
+              Preferito
             </span>
           </div>
         )}

@@ -98,6 +98,7 @@ export default function MediaDetailModal({
   const [renameValue, setRenameValue] = useState('');
   const [renaming, setRenaming] = useState(false);
   const [togglingWatchedKey, setTogglingWatchedKey] = useState(null);
+  const [togglingFavorite, setTogglingFavorite] = useState(false);
   const [deletePhysicalFiles, setDeletePhysicalFiles] = useState(true);
   const [deleting, setDeleting] = useState(false);
   const [actionFeedback, setActionFeedback] = useState(null);
@@ -427,6 +428,31 @@ export default function MediaDetailModal({
       }
     } finally {
       setTogglingWatchedKey(null);
+    }
+  };
+
+  const handleToggleFavorite = async () => {
+    if (togglingFavorite) return;
+    setTogglingFavorite(true);
+    try {
+      const res = await fetch('/api/favorites', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          itemId: detail.id,
+          favorite: !detail.favorite,
+          type: detail.type,
+          title: detail.title,
+          posterPath: detail.posterPath || '',
+          remotePoster: detail.remotePoster || '',
+        }),
+      });
+      if (res.ok) {
+        await refreshDetailFromServer();
+        if (onChanged) await onChanged();
+      }
+    } finally {
+      setTogglingFavorite(false);
     }
   };
 
@@ -1301,6 +1327,20 @@ export default function MediaDetailModal({
                   {IS_ANDROID ? 'Riproduci Serie in Player' : 'Riproduci Serie in VLC (.m3u)'}
                 </a>
               )}
+              <button
+                type="button"
+                disabled={togglingFavorite}
+                onClick={handleToggleFavorite}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer disabled:opacity-50 ${
+                  detail.favorite
+                    ? 'bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 border-rose-500/40'
+                    : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
+                }`}
+                title={detail.favorite ? 'Rimuovi dai preferiti' : 'Aggiungi ai preferiti'}
+              >
+                {detail.favorite ? 'Rimuovi dai preferiti' : 'Aggiungi ai preferiti'}
+              </button>
+
               {detail.imdbId && (
                 <a
                   href={`https://www.imdb.com/title/${detail.imdbId}`}

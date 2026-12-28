@@ -58,6 +58,7 @@ export default function App() {
   const [selectedStudio, setSelectedStudio] = useState('');
   const [selectedYear, setSelectedYear] = useState('');
   const [minRating, setMinRating] = useState('');
+  const [onlyFavorites, setOnlyFavorites] = useState(false);
   const [sortBy, setSortBy] = useState('title_asc');
   const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
 
@@ -82,6 +83,7 @@ export default function App() {
   const [showUnmatchedModal, setShowUnmatchedModal] = useState(false);
   const [unmatchedInitialMode, setUnmatchedInitialMode] = useState('list');
   const [continueWatching, setContinueWatching] = useState([]);
+  const [favoritesList, setFavoritesList] = useState([]);
   const [activeResumeStream, setActiveResumeStream] = useState(null);
 
   // Fix series state
@@ -290,12 +292,40 @@ export default function App() {
     }
   };
 
+  const fetchFavorites = useCallback(async () => {
+    try {
+      const res = await fetch('/api/favorites');
+      if (res.ok) {
+        const json = await res.json();
+        setFavoritesList(Array.isArray(json.items) ? json.items : []);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleRemoveFavorite = async (itemId) => {
+    try {
+      const res = await fetch(`/api/favorites/${encodeURIComponent(itemId)}`, {
+        method: 'DELETE',
+      });
+      if (res.ok) {
+        const json = await res.json();
+        setFavoritesList(Array.isArray(json.items) ? json.items : []);
+        await fetchMedia();
+      }
+    } catch {
+      // ignore
+    }
+  };
+
   const fetchStatusAndFacets = useCallback(async () => {
     try {
-      const [statusRes, facetsRes, progRes] = await Promise.all([
+      const [statusRes, facetsRes, progRes, favRes] = await Promise.all([
         fetch('/api/status'),
         fetch('/api/facets'),
         fetch('/api/progress'),
+        fetch('/api/favorites'),
       ]);
       if (statusRes.ok) {
         const st = await statusRes.json();
@@ -308,6 +338,10 @@ export default function App() {
       if (progRes.ok) {
         const pr = await progRes.json();
         setContinueWatching(Array.isArray(pr.items) ? pr.items : []);
+      }
+      if (favRes.ok) {
+        const fv = await favRes.json();
+        setFavoritesList(Array.isArray(fv.items) ? fv.items : []);
       }
     } catch (err) {
       console.error('Errore caricamento stato/facets:', err);
@@ -326,6 +360,7 @@ export default function App() {
       if (selectedStudio) params.set('studio', selectedStudio);
       if (selectedYear) params.set('year', selectedYear);
       if (minRating) params.set('minRating', minRating);
+      if (onlyFavorites) params.set('favorites', 'true');
       if (sortBy) params.set('sort', sortBy);
 
       const res = await fetch(`/api/media?${params.toString()}`);
@@ -348,6 +383,7 @@ export default function App() {
     selectedStudio,
     selectedYear,
     minRating,
+    onlyFavorites,
     sortBy,
   ]);
 
@@ -419,6 +455,7 @@ export default function App() {
     setSelectedStudio('');
     setSelectedYear('');
     setMinRating('');
+    setOnlyFavorites(false);
     setSortBy('title_asc');
     setVisibleCount(60);
   };
@@ -433,7 +470,7 @@ export default function App() {
   ].filter(Boolean).length;
 
   const hasActiveFilters =
-    Boolean(debouncedQuery) || selectedType !== 'all' || activeAdvancedCount > 0;
+    Boolean(debouncedQuery) || selectedType !== 'all' || onlyFavorites || activeAdvancedCount > 0;
 
   const visibleItems = items.slice(0, visibleCount);
 
@@ -627,8 +664,8 @@ export default function App() {
               )}
             </div>
 
-            {/* Type Filter Tabs (Full-width 3-col grid on mobile, inline on desktop) */}
-            <div className="grid grid-cols-3 sm:flex items-center bg-slate-950 p-1 rounded-xl border border-slate-800 shrink-0">
+            {/* Type Filter Tabs */}
+            <div className="grid grid-cols-2 sm:flex items-center gap-1 sm:gap-0 bg-slate-950 p-1 rounded-xl border border-slate-800 shrink-0">
               <button
                 type="button"
                 onClick={() => {
@@ -672,6 +709,20 @@ export default function App() {
               >
                 <Tv className="w-3.5 h-3.5 shrink-0" />
                 <span>Serie ({facets.types?.tvshow || 0})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setOnlyFavorites((v) => !v);
+                  setVisibleCount(60);
+                }}
+                className={`px-2 sm:px-3 py-1.5 rounded-lg text-xs font-semibold text-center transition-all cursor-pointer ${
+                  onlyFavorites
+                    ? 'bg-rose-500 text-white shadow'
+                    : 'text-slate-400 hover:text-rose-300'
+                }`}
+              >
+                Preferiti ({favoritesList.length})
               </button>
             </div>
 
@@ -1166,6 +1217,83 @@ export default function App() {
           </section>
         )}
 
+        {/* Favorites Strip */}
+        {favoritesList.length > 0 && (
+          <section className="mb-5 sm:mb-6 bg-slate-900/60 border border-slate-800/90 rounded-2xl p-3 sm:p-4">
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <div className="flex items-center gap-2">
+                <h2 className="text-sm sm:text-base font-extrabold text-white">
+                  Preferiti
+                </h2>
+                <span className="px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-300 border border-rose-500/30 text-[11px] font-bold">
+                  {favoritesList.length}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setOnlyFavorites((v) => !v);
+                  setVisibleCount(60);
+                }}
+                className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                  onlyFavorites
+                    ? 'bg-rose-500 text-white border-rose-400'
+                    : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
+                }`}
+              >
+                {onlyFavorites ? 'Mostra tutto il catalogo' : 'Filtra solo preferiti'}
+              </button>
+            </div>
+
+            <div className="flex items-stretch gap-3 overflow-x-auto pb-1">
+              {favoritesList.map((fav) => (
+                <div
+                  key={fav.id}
+                  className="w-40 sm:w-44 shrink-0 bg-slate-950/90 border border-slate-800 hover:border-rose-500/50 rounded-xl overflow-hidden flex flex-col transition-colors"
+                >
+                  <div
+                    onClick={() => setSelectedItem(fav)}
+                    className="relative aspect-[2/3] bg-slate-900 overflow-hidden cursor-pointer group"
+                  >
+                    {fav.posterUrl ? (
+                      <img
+                        src={fav.posterUrl}
+                        alt={fav.title}
+                        loading="lazy"
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                      />
+                    ) : (
+                      <div className="w-full h-full flex items-center justify-center text-slate-700 text-xs font-semibold p-2 text-center">
+                        {fav.title}
+                      </div>
+                    )}
+                    <div className="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-slate-950/85 text-[10px] font-bold uppercase text-amber-300 border border-slate-800">
+                      {fav.type === 'tvshow' ? 'Serie' : 'Film'}
+                    </div>
+                  </div>
+                  <div className="p-2 flex-1 flex flex-col justify-between gap-2">
+                    <div
+                      onClick={() => setSelectedItem(fav)}
+                      className="text-xs font-bold text-slate-100 truncate cursor-pointer hover:text-amber-400"
+                      title={fav.title}
+                    >
+                      {fav.title}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveFavorite(fav.id)}
+                      className="w-full px-2 py-1 rounded-lg bg-slate-800 hover:bg-rose-500/20 text-slate-300 hover:text-rose-200 border border-slate-700 text-[11px] font-semibold transition-colors cursor-pointer"
+                      title="Rimuovi dai preferiti"
+                    >
+                      Rimuovi
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+
         {/* Content Grid or List */}
         {loading && items.length === 0 ? (
           <div className="py-20 flex flex-col items-center justify-center text-slate-400 gap-3">
@@ -1267,7 +1395,12 @@ export default function App() {
           itemSummary={selectedItem}
           onClose={() => setSelectedItem(null)}
           onChanged={async () => {
-            await Promise.all([fetchStatusAndFacets(), fetchMedia(), fetchProgress()]);
+            await Promise.all([
+              fetchStatusAndFacets(),
+              fetchMedia(),
+              fetchProgress(),
+              fetchFavorites(),
+            ]);
           }}
           onFilterDirector={(d) => {
             setSelectedDirector(d);
