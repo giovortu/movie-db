@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Film, Tv, Star, Clock, Calendar, User } from 'lucide-react';
+import { Film, Tv, Star, Clock, Calendar, User, Flag } from 'lucide-react';
 
 function formatFileDateShort(iso) {
   if (!iso) return '';
@@ -25,6 +25,11 @@ export default function MediaCard({
   }, [item.posterUrl]);
   const isTv = item.type === 'tvshow';
   const hasPoster = Boolean(item.posterUrl) && !imgError;
+  const isMovieWatched = !isTv && Boolean(item.watched);
+  const progressPct =
+    !isTv && item.progress?.durationMs > 0 && item.progress?.positionMs > 0
+      ? Math.min(100, Math.round((item.progress.positionMs / item.progress.durationMs) * 100))
+      : 0;
 
   return (
     <div
@@ -75,6 +80,27 @@ export default function MediaCard({
           )}
         </div>
 
+        {/* Watched Flag Badge (Movies on main list) & Progress Bar */}
+        {isMovieWatched && (
+          <div className="absolute bottom-2 left-2 z-10 pointer-events-none">
+            <span
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] sm:text-[11px] font-bold uppercase tracking-wide bg-emerald-500/95 text-slate-950 border border-emerald-300/60 shadow-lg"
+              title="Film già visto"
+            >
+              <Flag className="w-2.5 h-2.5 sm:w-3 sm:h-3 fill-slate-950" />
+              Visto
+            </span>
+          </div>
+        )}
+        {progressPct > 0 && !isMovieWatched && (
+          <div className="absolute bottom-0 left-0 right-0 h-1 bg-slate-950/80 z-10 pointer-events-none">
+            <div
+              className="h-full bg-amber-400"
+              style={{ width: `${progressPct}%` }}
+            />
+          </div>
+        )}
+
         {/* Hover Synopsis Overlay (Desktop only so touch devices don't get stuck on hover) */}
         <div className="hidden sm:flex absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/85 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-200 flex-col justify-end p-3.5">
           {item.overview ? (
@@ -118,6 +144,12 @@ export default function MediaCard({
             {isTv && item.episodeCount > 0 && (
               <span className="text-indigo-400 font-medium">
                 {item.seasonCount} stag. • {item.episodeCount} ep.
+              </span>
+            )}
+            {isTv && item.watchedEpisodesCount > 0 && (
+              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px] font-semibold">
+                <Flag className="w-2.5 h-2.5 fill-emerald-400 text-emerald-400" />
+                {item.watchedEpisodesCount}/{item.episodeCount}
               </span>
             )}
             {!isTv && item.runtime && (

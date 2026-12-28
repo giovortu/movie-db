@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useRef, useCallback } from 'react';
 import {
   X,
   Play,
@@ -29,14 +29,17 @@ const BROWSER_LIMITED_FORMATS = new Set([
   'RMVB',
 ]);
 
-export default function VideoPlayerModal({ stream, onClose }) {
+export default function VideoPlayerModal({ stream, onClose, onProgressChanged }) {
   const [tracks, setTracks] = useState([]);
   const [playbackError, setPlaybackError] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
+  const videoRef = useRef(null);
+  const lastSyncRef = useRef(0);
+  const resumedRef = useRef(false);
 
   const videoPath = stream?.videoPath || '';
   const displayTitle = stream?.subtitle
-    ? `${stream.title} — ${stream.subtitle}`
+    ? `${stream.title} - ${stream.subtitle}`
     : stream?.title || 'Riproduzione';
   const formatUpper = String(stream?.format || '').toUpperCase();
   const isLimitedBrowserFormat = BROWSER_LIMITED_FORMATS.has(formatUpper);
@@ -45,9 +48,54 @@ export default function VideoPlayerModal({ stream, onClose }) {
   const externalPlayerUrl = buildExternalVideoUrl(videoPath, displayTitle);
   const externalPlayerLabel = IS_ANDROID ? 'Apri in Player' : 'Apri in VLC (.m3u)';
 
+  const syncProgress = useCallback(
+    async (forceCompleted = false) => {
+      const vid = videoRef.current;
+      if (!vid || !videoPath) return;
+      const durationMs =
+        Number.isFinite(vid.duration) && vid.duration > 0 ? Math.round(vid.duration * 1000) : 0;
+      const positionMs = forceCompleted
+        ? Math.max(durationMs, 1000)
+        : Math.round((vid.currentTime || 0) * 1000);
+      if (!forceCompleted && positionMs < 3000) return;
+
+      lastSyncRef.current = Date.now();
+      try {
+        await fetch('/api/progress', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            videoPath,
+            itemId: stream?.itemId || '',
+            type: stream?.type || 'movie',
+            title: stream?.title || '',
+            subtitle: stream?.subtitle || '',
+            season: stream?.season ?? null,
+            episode: stream?.episode ?? null,
+            posterPath: stream?.posterPath || '',
+            remotePoster: stream?.remotePoster || '',
+            positionMs,
+            durationMs,
+          }),
+        });
+        if (onProgressChanged) onProgressChanged();
+      } catch {
+        // ignore network error while syncing progress
+      }
+    },
+    [videoPath, stream, onProgressChanged]
+  );
+
+  const handleClose = useCallback(() => {
+    syncProgress(false);
+    onClose();
+  }, [syncProgress, onClose]);
+
   useEffect(() => {
     setPlaybackError(false);
     setTracks([]);
+    resumedRef.current = false;
+    lastSyncRef.current = 0;
     if (!videoPath) return;
 
     let cancelled = false;
@@ -67,12 +115,12 @@ export default function VideoPlayerModal({ stream, onClose }) {
     const onKeyDown = (e) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
-        onClose();
+        handleClose();
       }
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [onClose]);
+  }, [handleClose]);
 
   const handleCopyStreamUrl = () => {
     const absUrl = `${window.location.origin}${streamUrl}`;
@@ -88,7 +136,7 @@ export default function VideoPlayerModal({ stream, onClose }) {
       className="fixed inset-0 z-[60] flex items-center justify-center p-2 sm:p-6 bg-black/90 backdrop-blur-md"
       onClick={(e) => {
         e.stopPropagation();
-        onClose();
+        handleClose();
       }}
     >
       <div
@@ -120,7 +168,7 @@ export default function VideoPlayerModal({ stream, onClose }) {
 
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleClose}
             className="p-2 rounded-xl bg-slate-800 hover:bg-amber-500 text-slate-200 hover:text-slate-950 transition-colors cursor-pointer shrink-0"
             title="Chiudi player (Esc)"
           >
@@ -131,6 +179,7 @@ export default function VideoPlayerModal({ stream, onClose }) {
         {/* Video Container */}
         <div className="relative bg-black flex items-center justify-center">
           <video
+            ref={videoRef}
             key={streamUrl}
             src={streamUrl}
             controls
@@ -138,6 +187,24 @@ export default function VideoPlayerModal({ stream, onClose }) {
             playsInline
             preload="metadata"
             crossOrigin="anonymous"
+            onLoadedMetadata={() => {
+              const vid = videoRef.current;
+              const startMs = Number(stream?.startPositionMs) || 0;
+              if (vid && startMs > 0 && !resumedRef.current) {
+                resumedRef.current = true;
+                const startSec = startMs / 1000;
+                if (!Number.isFinite(vid.duration) || startSec < vid.duration - 2) {
+                  vid.currentTime = startSec;
+                }
+              }
+            }}
+            onTimeUpdate={() => {
+              if (Date.now() - lastSyncRef.current >= 10000) {
+                syncProgress(false);
+              }
+            }}
+            onPause={() => syncProgress(false)}
+            onEnded={() => syncProgress(true)}
             onError={() => setPlaybackError(true)}
             className="w-full max-h-[68vh] bg-black focus:outline-none"
           >

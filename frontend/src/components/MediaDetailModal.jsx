@@ -26,6 +26,7 @@ import {
   Search,
   RefreshCw,
   Edit3,
+  Flag,
 } from 'lucide-react';
 import VideoPlayerModal from './VideoPlayerModal.jsx';
 import ManualNfoForm from './ManualNfoForm.jsx';
@@ -85,6 +86,7 @@ export default function MediaDetailModal({
   const [renamingVideoPath, setRenamingVideoPath] = useState(null);
   const [renameValue, setRenameValue] = useState('');
   const [renaming, setRenaming] = useState(false);
+  const [togglingWatchedKey, setTogglingWatchedKey] = useState(null);
   const [deletePhysicalFiles, setDeletePhysicalFiles] = useState(true);
   const [deleting, setDeleting] = useState(false);
   const [actionFeedback, setActionFeedback] = useState(null);
@@ -362,6 +364,56 @@ export default function MediaDetailModal({
       setActionFeedback({ type: 'error', text: err.message });
     } finally {
       setReidentifying(false);
+    }
+  };
+
+  const refreshDetailFromServer = async () => {
+    try {
+      const refreshed = await fetch(`/api/media/${encodeURIComponent(detail.id)}`);
+      if (refreshed.ok) {
+        setDetail(await refreshed.json());
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleToggleWatched = async ({
+    videoPath = '',
+    itemId = detail.id,
+    type = 'movie',
+    title = detail.title,
+    subtitle = '',
+    season = null,
+    episode = null,
+    nextWatched = true,
+    toggleKey = 'movie',
+  }) => {
+    if (togglingWatchedKey) return;
+    setTogglingWatchedKey(toggleKey);
+    try {
+      const res = await fetch('/api/watched', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          videoPath,
+          itemId,
+          type,
+          title,
+          subtitle,
+          season,
+          episode,
+          posterPath: detail.posterPath || '',
+          remotePoster: detail.remotePoster || '',
+          watched: nextWatched,
+        }),
+      });
+      if (res.ok) {
+        await refreshDetailFromServer();
+        if (onChanged) await onChanged();
+      }
+    } finally {
+      setTogglingWatchedKey(null);
     }
   };
 
@@ -1093,7 +1145,12 @@ export default function MediaDetailModal({
                     onClick={() =>
                       setActiveStream({
                         videoPath: videoFiles[0]?.fullPath || detail.videoPath,
+                        itemId: detail.id,
+                        type: 'movie',
                         title: detail.title,
+                        posterPath: detail.posterPath || '',
+                        remotePoster: detail.remotePoster || '',
+                        startPositionMs: detail.progress?.positionMs || 0,
                         format:
                           videoFiles[0]?.format ||
                           detail.videoFormat ||
@@ -1103,7 +1160,7 @@ export default function MediaDetailModal({
                     className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold transition-colors shadow cursor-pointer"
                   >
                     <Play className="w-3.5 h-3.5 fill-slate-950" />
-                    Riproduci Film
+                    {detail.progress?.positionMs > 0 ? 'Riprendi Film' : 'Riproduci Film'}
                   </button>
                   <a
                     href={buildExternalVideoUrl(
@@ -1117,6 +1174,36 @@ export default function MediaDetailModal({
                     {IS_ANDROID ? 'Apri in Player' : 'VLC (.m3u)'}
                   </a>
                 </>
+              )}
+
+              {!isTv && (
+                <button
+                  type="button"
+                  disabled={togglingWatchedKey === 'movie'}
+                  onClick={() =>
+                    handleToggleWatched({
+                      videoPath: videoFiles[0]?.fullPath || detail.videoPath || '',
+                      itemId: detail.id,
+                      type: 'movie',
+                      title: detail.title,
+                      nextWatched: !detail.watched,
+                      toggleKey: 'movie',
+                    })
+                  }
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer disabled:opacity-50 ${
+                    detail.watched
+                      ? 'bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border-emerald-500/40'
+                      : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
+                  }`}
+                  title={detail.watched ? 'Segna film come non visto' : 'Segna film come già visto'}
+                >
+                  <Flag
+                    className={`w-3.5 h-3.5 ${
+                      detail.watched ? 'fill-emerald-400 text-emerald-400' : 'text-slate-400'
+                    }`}
+                  />
+                  {detail.watched ? 'Visto' : 'Segna come visto'}
+                </button>
               )}
               {isTv && (episodes.some((e) => e.videoPath) || videoFiles.length > 0) && (
                 <a
@@ -1687,6 +1774,15 @@ export default function MediaDetailModal({
                           <h4 className="font-bold text-xs sm:text-sm text-slate-100 break-words">
                             {ep.title}
                           </h4>
+                          {ep.watched && (
+                            <span
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[10px] font-bold uppercase shrink-0"
+                              title="Episodio già visto"
+                            >
+                              <Flag className="w-2.5 h-2.5 fill-emerald-400 text-emerald-400" />
+                              Visto
+                            </span>
+                          )}
                         </div>
                         <div className="flex items-center gap-2 sm:gap-3 shrink-0 text-xs text-slate-400">
                           {ep.sizeBytes && (
@@ -1699,6 +1795,42 @@ export default function MediaDetailModal({
                               <Star className="w-3 h-3 fill-amber-400" />
                               {ep.rating.toFixed(1)}
                             </span>
+                          )}
+                          {ep.videoPath && (
+                            <button
+                              type="button"
+                              disabled={togglingWatchedKey === `ep-${ep.id}`}
+                              onClick={() =>
+                                handleToggleWatched({
+                                  videoPath: ep.videoPath,
+                                  itemId: detail.id,
+                                  type: 'episode',
+                                  title: detail.title,
+                                  subtitle: `S${String(ep.season).padStart(2, '0')}E${String(
+                                    ep.episode
+                                  ).padStart(2, '0')} - ${ep.title}`,
+                                  season: ep.season,
+                                  episode: ep.episode,
+                                  nextWatched: !ep.watched,
+                                  toggleKey: `ep-${ep.id}`,
+                                })
+                              }
+                              className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border transition-colors cursor-pointer disabled:opacity-50 ${
+                                ep.watched
+                                  ? 'bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border-emerald-500/40'
+                                  : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'
+                              }`}
+                              title={ep.watched ? 'Segna episodio come non visto' : 'Segna episodio come già visto'}
+                            >
+                              <Flag
+                                className={`w-3.5 h-3.5 ${
+                                  ep.watched ? 'fill-emerald-400 text-emerald-400' : 'text-slate-400'
+                                }`}
+                              />
+                              <span className="hidden sm:inline text-[11px] font-semibold">
+                                {ep.watched ? 'Visto' : 'Segna visto'}
+                              </span>
+                            </button>
                           )}
                           <button
                             type="button"
@@ -1779,10 +1911,17 @@ export default function MediaDetailModal({
                                 onClick={() =>
                                   setActiveStream({
                                     videoPath: ep.videoPath,
+                                    itemId: detail.id,
+                                    type: 'episode',
                                     title: detail.title,
                                     subtitle: `S${String(ep.season).padStart(2, '0')}E${String(
                                       ep.episode
-                                    ).padStart(2, '0')} — ${ep.title}`,
+                                    ).padStart(2, '0')} - ${ep.title}`,
+                                    season: ep.season,
+                                    episode: ep.episode,
+                                    posterPath: detail.posterPath || '',
+                                    remotePoster: detail.remotePoster || '',
+                                    startPositionMs: ep.progress?.positionMs || 0,
                                     format: formatExtUpper(ep.videoPath),
                                   })
                                 }
@@ -1938,7 +2077,14 @@ export default function MediaDetailModal({
       </div>
 
       {activeStream && (
-        <VideoPlayerModal stream={activeStream} onClose={() => setActiveStream(null)} />
+        <VideoPlayerModal
+          stream={activeStream}
+          onClose={() => setActiveStream(null)}
+          onProgressChanged={async () => {
+            await refreshDetailFromServer();
+            if (onChanged) await onChanged();
+          }}
+        />
       )}
     </div>
   );

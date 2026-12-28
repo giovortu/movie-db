@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Film, Tv, Star, Clock, Folder } from 'lucide-react';
+import { Film, Tv, Star, Clock, Folder, Flag } from 'lucide-react';
 
 function formatFileDateTime(iso) {
   if (!iso) return '';
@@ -86,6 +86,26 @@ export default function MediaListRow({
             {isTv && item.episodeCount > 0 && (
               <span className="text-[11px] sm:text-xs text-indigo-400 font-medium">
                 {item.seasonCount} stag. • {item.episodeCount} ep.
+              </span>
+            )}
+
+            {!isTv && item.watched && (
+              <span
+                className="inline-flex items-center gap-1 px-1.5 sm:px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shrink-0"
+                title="Film già visto"
+              >
+                <Flag className="w-2.5 h-2.5 fill-emerald-400 text-emerald-400" />
+                Visto
+              </span>
+            )}
+
+            {isTv && item.watchedEpisodesCount > 0 && (
+              <span
+                className="inline-flex items-center gap-1 px-1.5 sm:px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 shrink-0"
+                title="Episodi già visti"
+              >
+                <Flag className="w-2.5 h-2.5 fill-emerald-400 text-emerald-400" />
+                {item.watchedEpisodesCount}/{item.episodeCount} visti
               </span>
             )}
 
