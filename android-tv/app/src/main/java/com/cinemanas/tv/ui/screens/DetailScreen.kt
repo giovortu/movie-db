@@ -792,180 +792,175 @@ fun DetailScreen(
                         }
 
                         items(seasonEpisodes, key = { it.id }) { ep ->
-                            var focused by remember { mutableStateOf(false) }
+                            var rowHasFocus by remember { mutableStateOf(false) }
                             val prog = progressForPath(ep.videoPath)
                             val epHasResume = prog != null && prog.positionMs > 0L
                             val epCode = "S${ep.season.toString().padStart(2, '0')}E${ep.episode.toString().padStart(2, '0')}"
 
                             Surface(
-                                onClick = {
-                                    buildEpisodeRequest(ep)?.let { req ->
-                                        if (!epHasResume && ep.watched) {
-                                            playFromStart(req, ep.videoPath)
-                                        } else {
-                                            onPlayConfigured(req)
-                                        }
-                                    }
-                                },
                                 shape = RoundedCornerShape(12.dp),
-                                color = if (focused) SurfaceElevated else SurfaceCard.copy(alpha = 0.9f),
+                                color = if (rowHasFocus) SurfaceElevated else SurfaceCard.copy(alpha = 0.9f),
                                 border = BorderStroke(
-                                    width = if (focused) 2.dp else 1.dp,
-                                    color = if (focused) AccentAmber else BorderSubtle.copy(alpha = 0.5f)
+                                    width = if (rowHasFocus) 2.dp else 1.dp,
+                                    color = if (rowHasFocus) AccentAmber.copy(alpha = 0.65f) else BorderSubtle.copy(alpha = 0.5f)
                                 ),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .onFocusChanged { focused = it.isFocused }
+                                    .onFocusChanged { rowHasFocus = it.hasFocus }
                             ) {
-                                Column(modifier = Modifier.padding(14.dp)) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
+                                        verticalAlignment = Alignment.Top,
                                     ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier.weight(1f)
+                                        Box(
+                                            modifier = Modifier
+                                                .background(AccentIndigo.copy(alpha = 0.25f), RoundedCornerShape(6.dp))
+                                                .padding(horizontal = 8.dp, vertical = 4.dp)
                                         ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .background(AccentIndigo.copy(alpha = 0.25f), RoundedCornerShape(6.dp))
-                                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                            Text(
+                                                text = epCode,
+                                                color = Color(0xFFA5B4FC),
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                        Spacer(Modifier.width(12.dp))
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                                             ) {
                                                 Text(
-                                                    text = epCode,
-                                                    color = Color(0xFFA5B4FC),
+                                                    text = ep.title,
+                                                    color = if (rowHasFocus) AccentAmber else TextPrimary,
+                                                    fontSize = 15.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false)
+                                                )
+                                                if (ep.watched) {
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .background(AccentEmerald.copy(alpha = 0.2f), RoundedCornerShape(6.dp))
+                                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.Flag,
+                                                            contentDescription = "Episodio visto",
+                                                            tint = AccentEmerald,
+                                                            modifier = Modifier.size(12.dp)
+                                                        )
+                                                        Spacer(Modifier.width(3.dp))
+                                                        Text(
+                                                            text = "VISTO",
+                                                            color = AccentEmerald,
+                                                            fontSize = 10.sp,
+                                                            fontWeight = FontWeight.ExtraBold
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            if (ep.overview.isNotBlank()) {
+                                                Text(
+                                                    text = ep.overview,
+                                                    color = TextSecondary,
                                                     fontSize = 12.sp,
-                                                    fontWeight = FontWeight.Bold
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
                                                 )
                                             }
-                                            Spacer(Modifier.width(12.dp))
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                                ) {
-                                                    Text(
-                                                        text = ep.title,
-                                                        color = if (focused) AccentAmber else TextPrimary,
-                                                        fontSize = 15.sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                        modifier = Modifier.weight(1f, fill = false)
-                                                    )
-                                                    if (ep.watched) {
-                                                        Row(
-                                                            modifier = Modifier
-                                                                .background(AccentEmerald.copy(alpha = 0.2f), RoundedCornerShape(6.dp))
-                                                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                                                            verticalAlignment = Alignment.CenterVertically
-                                                        ) {
-                                                            Icon(
-                                                                imageVector = Icons.Default.Flag,
-                                                                contentDescription = "Episodio visto",
-                                                                tint = AccentEmerald,
-                                                                modifier = Modifier.size(12.dp)
-                                                            )
-                                                            Spacer(Modifier.width(3.dp))
-                                                            Text(
-                                                                text = "VISTO",
-                                                                color = AccentEmerald,
-                                                                fontSize = 10.sp,
-                                                                fontWeight = FontWeight.ExtraBold
-                                                            )
+                                        }
+                                    }
+
+                                    if (ep.videoPath.isNotBlank()) {
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            TvDetailActionButton(
+                                                label = when {
+                                                    epHasResume -> "Riprendi (${formatTimeMs(prog!!.positionMs)})"
+                                                    ep.watched -> "Guarda dall'inizio"
+                                                    else -> "Riproduci"
+                                                },
+                                                icon = Icons.Default.PlayArrow,
+                                                containerColor = AccentEmerald,
+                                                focusedContainerColor = Color(0xFF34D399),
+                                                contentColor = BgPrimary,
+                                                focusedContentColor = BgPrimary,
+                                                borderColor = AccentEmerald,
+                                                compact = true,
+                                                onClick = {
+                                                    buildEpisodeRequest(ep)?.let { req ->
+                                                        if (!epHasResume && ep.watched) {
+                                                            playFromStart(req, ep.videoPath)
+                                                        } else {
+                                                            onPlayConfigured(req)
                                                         }
                                                     }
-                                                }
-                                                if (ep.overview.isNotBlank()) {
-                                                    Text(
-                                                        text = ep.overview,
-                                                        color = TextSecondary,
-                                                        fontSize = 12.sp,
-                                                        maxLines = 2,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                }
-                                            }
-                                        }
+                                                },
+                                            )
 
-                                        if (ep.videoPath.isNotBlank()) {
-                                            Row(
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                if (epHasResume) {
-                                                    Text(
-                                                        text = "Riprendi ${formatTimeMs(prog!!.positionMs)}",
-                                                        color = AccentAmber,
-                                                        fontSize = 11.sp,
-                                                        fontWeight = FontWeight.Bold
+                                            if (epHasResume) {
+                                                TvDetailActionButton(
+                                                    label = "Guarda dall'inizio",
+                                                    containerColor = BgPrimary.copy(alpha = 0.75f),
+                                                    contentColor = TextPrimary,
+                                                    borderColor = BorderSubtle,
+                                                    compact = true,
+                                                    onClick = {
+                                                        buildEpisodeRequest(ep, fromStart = true)?.let { req ->
+                                                            playFromStart(req, ep.videoPath)
+                                                        }
+                                                    },
+                                                )
+                                            }
+
+                                            TvDetailActionButton(
+                                                label = if (ep.watched) "Segna come non visto" else "Segna come visto",
+                                                icon = Icons.Default.Flag,
+                                                iconTint = if (ep.watched) AccentEmerald else TextMuted,
+                                                containerColor = if (ep.watched) AccentEmerald.copy(alpha = 0.22f) else BgPrimary.copy(alpha = 0.75f),
+                                                contentColor = if (ep.watched) AccentEmerald else TextPrimary,
+                                                borderColor = if (ep.watched) AccentEmerald else BorderSubtle,
+                                                enabled = !togglingWatched,
+                                                compact = true,
+                                                onClick = {
+                                                    toggleWatchedState(
+                                                        WatchedTogglePayload(
+                                                            videoPath = ep.videoPath,
+                                                            itemId = d.id,
+                                                            type = "episode",
+                                                            title = d.title,
+                                                            subtitle = "$epCode - ${ep.title}",
+                                                            season = ep.season,
+                                                            episode = ep.episode,
+                                                            posterPath = d.posterPath,
+                                                            remotePoster = d.remotePoster,
+                                                            watched = !ep.watched,
+                                                            resetProgress = ep.watched,
+                                                        )
                                                     )
-                                                }
-                                                if (epHasResume || ep.watched) {
-                                                    var restartFocused by remember { mutableStateOf(false) }
-                                                    Surface(
-                                                        onClick = {
-                                                            buildEpisodeRequest(ep, fromStart = true)?.let { req ->
-                                                                playFromStart(req, ep.videoPath)
-                                                            }
-                                                        },
-                                                        shape = RoundedCornerShape(8.dp),
-                                                        color = if (restartFocused) AccentAmber else BgPrimary.copy(alpha = 0.7f),
-                                                        border = BorderStroke(
-                                                            width = if (restartFocused) 2.dp else 1.dp,
-                                                            color = if (restartFocused) Color.White else BorderSubtle,
-                                                        ),
-                                                        modifier = Modifier.onFocusChanged { restartFocused = it.isFocused }
-                                                    ) {
-                                                        Text(
-                                                            text = "Dall'inizio",
-                                                            color = if (restartFocused) BgPrimary else TextPrimary,
-                                                            fontSize = 11.sp,
-                                                            fontWeight = if (restartFocused) FontWeight.Bold else FontWeight.SemiBold,
-                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
-                                                        )
-                                                    }
-                                                }
-                                                if (!ep.watched && epHasResume) {
-                                                    var unwatchFocused by remember { mutableStateOf(false) }
-                                                    Surface(
-                                                        onClick = {
-                                                            toggleWatchedState(
-                                                                WatchedTogglePayload(
-                                                                    videoPath = ep.videoPath,
-                                                                    itemId = d.id,
-                                                                    type = "episode",
-                                                                    title = d.title,
-                                                                    subtitle = "$epCode - ${ep.title}",
-                                                                    season = ep.season,
-                                                                    episode = ep.episode,
-                                                                    posterPath = d.posterPath,
-                                                                    remotePoster = d.remotePoster,
-                                                                    watched = false,
-                                                                    resetProgress = true,
-                                                                )
-                                                            )
-                                                        },
-                                                        shape = RoundedCornerShape(8.dp),
-                                                        color = if (unwatchFocused) AccentAmber else BgPrimary.copy(alpha = 0.7f),
-                                                        border = BorderStroke(
-                                                            width = if (unwatchFocused) 2.dp else 1.dp,
-                                                            color = if (unwatchFocused) Color.White else BorderSubtle,
-                                                        ),
-                                                        modifier = Modifier.onFocusChanged { unwatchFocused = it.isFocused }
-                                                    ) {
-                                                        Text(
-                                                            text = if (isCompact) "Non visto" else "Segna come non visto",
-                                                            color = if (unwatchFocused) BgPrimary else TextPrimary,
-                                                            fontSize = 11.sp,
-                                                            fontWeight = if (unwatchFocused) FontWeight.Bold else FontWeight.SemiBold,
-                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
-                                                        )
-                                                    }
-                                                }
-                                                var flagFocused by remember { mutableStateOf(false) }
-                                                Surface(
+                                                },
+                                            )
+
+                                            if (!ep.watched && epHasResume) {
+                                                TvDetailActionButton(
+                                                    label = "Segna come non visto",
+                                                    containerColor = BgPrimary.copy(alpha = 0.75f),
+                                                    contentColor = TextPrimary,
+                                                    borderColor = BorderSubtle,
+                                                    enabled = !togglingWatched,
+                                                    compact = true,
                                                     onClick = {
                                                         toggleWatchedState(
                                                             WatchedTogglePayload(
@@ -978,67 +973,17 @@ fun DetailScreen(
                                                                 episode = ep.episode,
                                                                 posterPath = d.posterPath,
                                                                 remotePoster = d.remotePoster,
-                                                                watched = !ep.watched,
-                                                                resetProgress = ep.watched,
+                                                                watched = false,
+                                                                resetProgress = true,
                                                             )
                                                         )
                                                     },
-                                                    shape = RoundedCornerShape(8.dp),
-                                                    color = when {
-                                                        flagFocused -> AccentAmber
-                                                        ep.watched -> AccentEmerald.copy(alpha = 0.22f)
-                                                        else -> BgPrimary.copy(alpha = 0.7f)
-                                                    },
-                                                    border = BorderStroke(
-                                                        width = if (flagFocused) 2.dp else 1.dp,
-                                                        color = when {
-                                                            flagFocused -> Color.White
-                                                            ep.watched -> AccentEmerald
-                                                            else -> BorderSubtle
-                                                        },
-                                                    ),
-                                                    modifier = Modifier.onFocusChanged { flagFocused = it.isFocused }
-                                                ) {
-                                                    Row(
-                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                                    ) {
-                                                        Icon(
-                                                            imageVector = Icons.Default.Flag,
-                                                            contentDescription = if (ep.watched) "Segna come non visto" else "Segna come visto",
-                                                            tint = when {
-                                                                flagFocused -> BgPrimary
-                                                                ep.watched -> AccentEmerald
-                                                                else -> TextMuted
-                                                            },
-                                                            modifier = Modifier.size(14.dp)
-                                                        )
-                                                        if (!isCompact) {
-                                                            Text(
-                                                                text = if (ep.watched) "Segna come non visto" else "Segna come visto",
-                                                                color = when {
-                                                                    flagFocused -> BgPrimary
-                                                                    ep.watched -> AccentEmerald
-                                                                    else -> TextPrimary
-                                                                },
-                                                                fontSize = 11.sp,
-                                                                fontWeight = if (flagFocused) FontWeight.Bold else FontWeight.SemiBold,
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                                Icon(
-                                                    imageVector = Icons.Default.PlayArrow,
-                                                    contentDescription = if (epHasResume) "Riprendi" else "Riproduci",
-                                                    tint = if (focused) AccentAmber else AccentEmerald
                                                 )
                                             }
                                         }
                                     }
 
                                     if (prog != null && prog.progressFraction > 0f) {
-                                        Spacer(Modifier.height(8.dp))
                                         LinearProgressIndicator(
                                             progress = { prog.progressFraction },
                                             modifier = Modifier
@@ -1094,6 +1039,7 @@ private fun TvDetailActionButton(
     borderColor: Color = BorderSubtle,
     focusedBorderColor: Color = Color.White,
     enabled: Boolean = true,
+    compact: Boolean = false,
 ) {
     var isFocused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
@@ -1123,22 +1069,25 @@ private fun TvDetailActionButton(
             .onFocusChanged { isFocused = it.isFocused }
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+            modifier = Modifier.padding(
+                horizontal = if (compact) 12.dp else 16.dp,
+                vertical = if (compact) 7.dp else 10.dp,
+            ),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 6.dp),
         ) {
             if (icon != null) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
                     tint = effectiveIconTint,
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(if (compact) 15.dp else 18.dp),
                 )
             }
             Text(
                 text = label,
                 color = effectiveContent,
-                fontSize = 14.sp,
+                fontSize = if (compact) 12.sp else 14.sp,
                 fontWeight = FontWeight.Bold,
             )
         }
