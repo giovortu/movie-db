@@ -2973,13 +2973,25 @@ app.post('/api/progress', async (req, res) => {
 
 app.delete('/api/progress', async (req, res) => {
   const videoPath = req.query.videoPath ? String(req.query.videoPath) : '';
+  const itemId = req.query.itemId ? String(req.query.itemId) : '';
   const clearWatched = req.query.clearWatched === 'true';
-  if (!videoPath) {
-    return res.status(400).json({ error: 'Parametro videoPath obbligatorio' });
+  if (!videoPath && !itemId) {
+    return res.status(400).json({ error: 'Parametro videoPath o itemId obbligatorio' });
   }
-  const removed =
-    deleteProgressEntry(watchProgress, toRuntimeNasPath(videoPath), { clearWatched }) ||
-    deleteProgressEntry(watchProgress, videoPath, { clearWatched });
+  let removed = false;
+  if (videoPath) {
+    removed =
+      deleteProgressEntry(watchProgress, toRuntimeNasPath(videoPath), { clearWatched }) ||
+      deleteProgressEntry(watchProgress, videoPath, { clearWatched }) ||
+      removed;
+  }
+  if (clearWatched && itemId) {
+    const itemKey = makeItemWatchedKey(itemId);
+    if (itemKey && itemKey in watchProgress) {
+      delete watchProgress[itemKey];
+      removed = true;
+    }
+  }
   if (removed) {
     await saveProgress(PROGRESS_FILE, watchProgress);
   }

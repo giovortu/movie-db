@@ -118,7 +118,12 @@ export function setWatchedEntry(store, entry) {
   const nowIso = entry.updatedAt ? String(entry.updatedAt) : new Date().toISOString();
 
   if (!watched) {
-    if (prev.positionMs > 0) {
+    const fallbackItemKey = itemId ? makeItemWatchedKey(itemId) : '';
+    if (fallbackItemKey && fallbackItemKey !== key && fallbackItemKey in store) {
+      delete store[fallbackItemKey];
+    }
+    const resetProgress = Boolean(entry?.resetProgress);
+    if (!resetProgress && prev.positionMs > 0) {
       store[key] = {
         ...prev,
         watched: false,

@@ -97,6 +97,25 @@ test('upsertProgressEntry saves, sorts, marks >= 92% as watched, and persists to
 
     assert.equal(deleteProgressEntry(loaded, '/nas/Show/S01E01.mkv', { clearWatched: true }), true);
     assert.equal(listWatchedEntries(loaded).length, 0);
+
+    // resetProgress clears both in-progress position and any fallback itemId watched entry
+    upsertProgressEntry(loaded, {
+      videoPath: '/nas/MovieB.mkv',
+      itemId: 'm2',
+      positionMs: 90000,
+      durationMs: 600000,
+    });
+    setWatchedEntry(loaded, { itemId: 'm2', watched: true });
+    const resetRes = setWatchedEntry(loaded, {
+      videoPath: '/nas/MovieB.mkv',
+      itemId: 'm2',
+      watched: false,
+      resetProgress: true,
+    });
+    assert.equal(resetRes.watched, false);
+    assert.equal(resetRes.item, null);
+    assert.equal(listProgressEntries(loaded).length, 0);
+    assert.equal(listWatchedEntries(loaded).length, 0);
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
